@@ -8,15 +8,16 @@ function result(id) {
 }
 const headers = { 'Content-Type':'application/json' };
 
-export async function uploadVideo({ platform, access, file, title, caption, account, mode, request, sending, thumbnail, tags, categoryId, madeForKids }) {
+export async function uploadVideo({ platform, access, file, title, caption, account, mode, draftPrivacy = 'private', request, sending, thumbnail, tags, categoryId, madeForKids }) {
   const blob = await openAsBlob(file, { type:'video/mp4' }), size = blob.size;
   const auth = bearer(access);
   const call = (url,init) => request(platform,url,init);
   if (platform === 'youtube') {
+    check(['private','unlisted'].includes(draftPrivacy),'Choose Unlisted or Private.',400);
     const upload = 'https://www.googleapis.com/upload/youtube/v3/';
     const init = await call(upload + 'videos?part=snippet,status&uploadType=resumable',{
       method:'POST', headers:{ ...auth,...headers,'X-Upload-Content-Type':'video/mp4','X-Upload-Content-Length':String(size) },
-      body:JSON.stringify({ snippet:{ title,description:caption,tags,categoryId }, status:{ selfDeclaredMadeForKids:madeForKids === true, privacyStatus:mode === 'live' ? 'public' : 'private' } }),
+      body:JSON.stringify({ snippet:{ title,description:caption,tags,categoryId }, status:{ selfDeclaredMadeForKids:madeForKids === true, privacyStatus:mode === 'live' ? 'public' : draftPrivacy } }),
     });
     const location = official(platform,init.headers.get('location'));
     check(location.hostname !== 'oauth2.googleapis.com' && location.pathname.startsWith('/upload/'), 'Unexpected video address.',403);

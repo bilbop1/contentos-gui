@@ -130,7 +130,7 @@ function script(c) {
     },
     {
       title: 'Free Facebook publishing ($0/mo)',
-      body: "This posts through Facebook's own API with no monthly fee. It stays off and sends nothing until you paste your keys and arm it yourself.",
+      body: "Connect your Facebook Page and choose drafts or scheduling for future approvals. Immediate public posts need three confirmations.",
       enter: () => {
         c.home();
         c.openMeta();

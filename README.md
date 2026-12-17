@@ -64,10 +64,10 @@ Ask before pushing to GitHub or enabling any external account.
 
 ContentOS GUI keeps half-finished items in **Still cooking** until the full upload package is complete (verified media hash, title, caption/description, tags, thumbnail/cover, rights/music check, and review status). See **[docs/PACKAGE_SCHEMA.md](docs/PACKAGE_SCHEMA.md)** and **[docs/CUT_STATES.md](docs/CUT_STATES.md)**.
 
-Optional publishing connectors ship **disconnected, dry-run, and unarmed**:
+Optional publishing connectors ship **disconnected and dry-run by default**:
 
-- **YouTube, Facebook Video, TikTok:** Configured only when you add your own credentials to gitignored `local/oauth-apps.json`. Approving sends private/unpublished drafts or creator-inbox uploads only — never an unapproved public blast. See **[docs/EPISODE_WORKSPACE.md](docs/EPISODE_WORKSPACE.md)**.
-- **Facebook Page (official Meta Graph API):** Disconnected and dry-run by default; requires explicit per-Page opt-in and typed confirmation phrases before live actions. See **[docs/META-GRAPH-SETUP.md](docs/META-GRAPH-SETUP.md)**.
+- **YouTube, Facebook Video, TikTok:** Configured only when you add your own credentials to gitignored `local/oauth-apps.json`. Desk approvals send private/unpublished drafts or creator-inbox uploads after the 5-second undo window. In **Publish** (`/edit?tab=publish`), you can send 1-click **Unlisted** or **Private** drafts (or approve a cut without sending), while any immediate **Public** upload requires three sequential confirmations tied to that exact cut and account (focus starts on **Cancel**). See **[docs/EPISODE_WORKSPACE.md](docs/EPISODE_WORKSPACE.md)**.
+- **Facebook Page (official Meta Graph API):** Disconnected and dry-run by default (**Draft / Hold** selected initially). Future approvals save unpublished drafts or auto-schedule only after you explicitly enable that choice for the connected Page, and any immediate public post requires three sequential confirmations for that exact post and Page. See **[docs/META-GRAPH-SETUP.md](docs/META-GRAPH-SETUP.md)**.
 
 ## Development and verification
 

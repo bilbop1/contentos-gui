@@ -241,7 +241,7 @@ function miniCard(i) {
     ${['script','labels'].map(key=>i[key]?`<details class="voice-copy"><summary>${key==='script'?'Script':'Recording times'}</summary><pre>${h(i[key])}</pre></details>`:'').join('')}` : i.package?.missing?.length ? '<ul class="package-list">'+i.package.missing.map(m=>'<li>'+h(m)+'</li>').join('')+'</ul>' : '';
   const drafts = (i.drafts || []).map(d=>`<p class="draft-note" role="status">${h(d.label)}
     ${d.slot ? h(ct(d.slot)) : ''}${d.link ? ` <a href="${h(d.link)}" target="_blank" rel="noopener">Open in Studio</a>` : ''}
-    ${d.retry ? '<button class="btn" data-draft="retry">'+(i.plan?.startsWith('instant-')?'Publish now':i.plan?.startsWith('schedule-')?'Schedule on Facebook':'Retry')+'</button>' : ''}
+    ${d.retry ? '<button class="btn" data-draft="retry">'+(i.plan?.startsWith('schedule-')?'Schedule on Facebook':i.kind==='video'?'Save private drafts':'Retry')+'</button>' : ''}
     ${d.state==='scheduled' && d.slot>Date.now()+60000 ? '<button class="btn" data-draft="cancel">Cancel schedule</button>':''}</p>`).join('');
   const done = i.cut && ['posted','approved'].includes(i.cut.state) ? stamp(i) : st ? `<span class="badge b-done s-${st.action}">${icon(st.action === 'approve' ? 'check' : st.action === 'fix' ? 'fix' : 'hold')}${verbs[st.action]}</span>` : badge(i);
   return `<article class="card mini r-${r}${S.sel === i.id ? ' sel' : ''}${st ? ' decided d-' + st.action : ''}${st && !st.saved ? ' pending' : ''}" data-id="${h(i.id)}">
@@ -588,7 +588,7 @@ function panel(title, body) {
 const tools = [
   { id: 'needs', label: 'Needs you', hint: 'Everything waiting on you outside this page, in one list', icon: 'spark' },
   { id: 'tour', label: 'Take the walkthrough', hint: 'An 8-step look around · open /tut any time', icon: 'spark' },
-  { id: 'meta', label: 'Connect Facebook Page', hint: "Real posting through Facebook's own API · off until you connect it and arm it", icon: 'share' },
+  { id: 'meta', label: 'Connect Facebook Page', hint: "Choose drafts or scheduling for a connected Facebook Page", icon: 'share' },
   { id: 'shared', label: 'Shared channel', hint: 'Episodes and cuts shared with collaborators, plus their notes', icon: 'share' },
   { id: 'artifacts', label: 'All files', hint: 'Every file this desk knows about', icon: 'grid' },
   { id: 'backup', label: 'Back up this desk', hint: 'Saves a copy and double-checks every file in it', icon: 'box' },

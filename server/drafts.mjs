@@ -20,13 +20,33 @@ export function drafts({dir,decisions,videos,meta}) {
   function describe(item) {
     if (item.decision?.action !== 'approve' || !packageReady(item)) return;
     const results = rows.all(item.decision.seq);
+    // A manual upload can finish outside the approval queue. Show its receipt
+    // here too, so Undo and Retry cannot overrule an in-flight or completed send.
+    if (item.kind==='video') {
+      const jobs = db.prepare(`SELECT platform,state,mode,receipt FROM publish_jobs JOIN upload_packages USING(id)
+        WHERE channel=? AND media=? AND signature=? AND state!='failed'`)
+        .all(item.vertical,item.master?.hash ?? item.hash,item.package.signature);
+      for (const job of jobs) {
+        const state = ['starting','publishing'].includes(job.state) ? 'saving' : job.state==='outcome_unknown' ? 'check' :
+          job.mode==='live' ? 'posted' : job.state==='thumbnail_pending' ? 'thumbnail' : 'saved';
+        const entry = results.find(r=>r.platform===job.platform);
+        if (entry) Object.assign(entry,job,{state});
+        else results.push({...job,state});
+      }
+      if (!results.length && videos.targets(item).length) return [{state:'waiting',label:'Approved · choose a draft in Publish',retry:true}];
+    } else if (item.post?.platform==='facebook' && !results.some(r=>r.state==='saving')) {
+      const manual = db.prepare(`SELECT state FROM meta_publish WHERE item=? AND hash=? AND scheduled IS NULL AND state!='draft'`).get(item.id,item.hash);
+      if (manual) return [manual.state==='published' ? {platform:'page',state:'posted',label:'Published (Public) on Facebook'} :
+        {platform:'page',state:'check',label:'Check the post on Facebook'}];
+    }
     if (!results.length) return [{state:'waiting',label:'Draft waiting · connect account',retry:true}];
-    return results.map(({platform,state,receipt,slot,account})=>{
+    return results.map(({platform,state,receipt,slot,account,mode})=>{
       const comment=state==='scheduled' ? meta.commentStatus(account,receipt,slot) : undefined;
       let label = ({saving:'Saving draft…',failed:'Draft failed',check:'Check '+names[platform]+' before retrying',
         saved:'Draft saved on '+names[platform],thumbnail:'Draft saved · add the thumbnail in Studio',
-        locked:'Approved · unlock Facebook to continue',scheduled:'Scheduled on Facebook',posted:'Posted on Facebook',
+        locked:'Approved · choose drafts or scheduling in Accounts',scheduled:'Scheduled on Facebook',posted:'Published (Public) on '+names[platform],
         credit:'Approved · add the photo credit before scheduling',cancelled:'Schedule cancelled'})[state];
+      if (state==='saved' && platform==='youtube') label='Draft saved ('+(mode==='unlisted'?'Unlisted':'Private')+') on YouTube';
       if(comment==='failed' || comment==='uncertain') label='Check the first comment on Facebook';
       if(comment==='posted') label='Posted on Facebook with the first comment';
       const link = platform==='youtube' && ['saved','thumbnail'].includes(state) && /^[\w-]+$/.test(receipt || '')
@@ -82,5 +102,5 @@ export function drafts({dir,decisions,videos,meta}) {
     }
     return {ok:true};
   }
-  return {describe,start,action,version:()=>version,close:()=>pending.finally(()=>db.close())};
+  return {describe,start,action,version:()=>[version,videos.revision()],close:()=>pending.finally(()=>db.close())};
 }

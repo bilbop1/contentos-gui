@@ -1,74 +1,78 @@
-# Beginner All-in-One Setup Prompt (ContentOS GUI + proof-loop)
+# Beginner All-in-One Setup Prompt (T3 Code + ContentOS GUI + proof-loop)
 
-Paste the prompt below into a local coding agent (such as Claude Code, Codex CLI, Gemini CLI, Cursor, Windsurf, or T3 Code). It is tuned for a standard **$20 single-chat plan** in lean mode: one chat, one lightweight discovery script, no multi-agent swarms, no background polling, and no extra model burn.
+Paste the prompt below into a brand-new **T3 Code** window (or any local coding agent with terminal access, such as Claude Code, Codex CLI, Gemini CLI, Cursor, or Windsurf).
+It is tuned for a standard **$20 single-chat plan** in lean mode: warm plain-English guidance, one lightweight read-only discovery pass, zero multi-agent swarms, zero background polling, and zero wasted quota.
 
-All source folders stay strictly **read-only**: nothing is moved, edited, deleted, uploaded, or auto-published. Every account connector, reminder, and model reader stays **off and disconnected** unless you explicitly ask to turn it on later.
+All of your existing folders stay strictly **read-only**: nothing is moved, edited, deleted, copied, uploaded, or auto-published.
+Every social account connector, reminder, auto-schedule, and background note reader stays **off and disconnected** unless you explicitly ask to turn it on later.
 
 ---
 
 ## Paste-ready prompt
 
 ```text
-Please set up ContentOS GUI and proof-loop on my computer in lean mode (single chat, no multi-agent swarms, no background polling, and no extra model runs).
+Hey! Please help me set up ContentOS GUI and proof-loop on my computer in lean mode (single chat, tuned for a $20 plan - no multi-agent swarms, no background polling, and no extra model burn).
 
-Follow these exact steps in order and wait for my explicit Yes/No at each consent gate:
+Start with a warm, plain-English hello, check that you have local terminal and file access (if we are in a browser-only web chat with no local access, tell me in one friendly sentence to open T3 Code or another local coding agent on my computer and stop), and walk me through Steps 1 to 5 below one consent gate at a time:
 
-1. Check local access first:
-   - If you do NOT have local terminal and file access (for example, if we are in a plain web chat), stop right here and tell me in one clear sentence to open a local coding agent on my computer instead.
+Step 1 - Check tools, clone, and open ContentOS GUI (Consent Gate 1):
+- Check whether Git, Node.js 24+, and (optionally) GitHub CLI (`gh`) are installed.
+- GitHub sign-in is completely optional because both repos below are public - only help me sign in with `gh` if I ask.
+- Tell me what is already installed and ask ONE plain Yes / No BEFORE:
+  1) installing any missing Git or Node.js 24+ (noting that Windows may show one standard permission popup),
+  2) cloning `https://github.com/bilbop1/proof-loop` and `https://github.com/bilbop1/contentos-gui` into my chosen projects folder,
+  3) running `npm install && npm run setup && npm start` inside `contentos-gui`, and
+  4) opening `http://127.0.0.1:4178/` so I can see ContentOS GUI live.
+- Leave all external account connectors, reminders, auto-schedules, and background note readers OFF and disconnected.
 
-2. Check prerequisites (Consent Gate 1):
-   - Check whether Git, Node.js 24+, and (optionally) GitHub CLI (gh) are installed.
-   - GitHub sign-in is completely optional: cloning the two public repos works even before logging in. Only help me sign in with gh if I ask.
-   - Ask me a plain Yes / No BEFORE installing missing Git or Node.js 24+ (noting Windows may show one standard permission popup) and BEFORE running `npm install`.
+Step 2 - Read-only folder sweep + optional past AI chat match (two separate Yes / No gates):
+- Explain clearly in plain English and ask me TWO separate Yes / No questions before scanning anything:
+  - Folder Gate (Yes / No): Ask before doing a fast, strictly read-only sweep of my common project and media folders (`Desktop`, `Documents`, `Videos`, `Downloads`, and `Projects`),
+    and ask if I also want to include any extra drives or folders (for example `D:` or `E:`).
+    Promise clearly that my source folders stay 100% read-only (nothing moved, edited, deleted, copied, or uploaded).
+  - Chat History Gate (separate Yes / No): Ask separately before adding `--sessions` to do a strictly read-only scan of my previous local AI chat history
+    (`~/.claude` including `projects` and `history.jsonl`, `~/.codex/sessions`, `~/.gemini`, `~/.t3`, plus Claude Desktop local chat transcripts if installed)
+    so you can reconnect half-finished ideas to my folders.
+    Confirm that you skip `.env`, `oauth_creds.json`, `settings.json`, cookies, and auth tokens, read only short safe snippets (`<= 200` chars),
+    and save only one small gitignored summary at `contentos-gui/local/discovery.json`.
+- Once I answer both gates, run `node agent/discover.mjs --roots <my-approved-folders>` inside `contentos-gui`
+  (appending `--sessions` ONLY if I said Yes to the Chat History Gate, plus a read-only topic check of `~/.claude/history.jsonl` or Claude Desktop local transcripts if approved and present).
 
-3. Clone and start ContentOS GUI locally (only after I say Yes):
-   - Clone these two public repos into my chosen projects folder:
-     - https://github.com/bilbop1/proof-loop
-     - https://github.com/bilbop1/contentos-gui
-   - Inside contentos-gui, run:
-     npm install && npm run setup && npm start
-   - Open http://127.0.0.1:4178/ so I can see ContentOS GUI running locally.
-   - Leave all external connectors, reminders, auto-schedules, and background note readers OFF and disconnected.
+Step 3 - Show me an impressive visual Welcome Board:
+- Render a crisp, easy-to-scan visual Welcome Board inline in chat (if T3 Code or this UI supports inline HTML previews)
+  or save a clean dark/light-mode page to `contentos-gui/local/welcome-board.html` and open it in my browser.
+- Include clickable `file:///` links for every folder and file, grouped into five clear sections:
+  a) Best things to pick back up first (matching my past chats and recent work to real folders and what I was trying to finish)
+  b) Video, editing, and remaster projects (Premiere `.prproj`, DaVinci Resolve `.drp`, After Effects `.aep`, CapCut, and other edit projects
+     paired with their matching newest `.mp4` or `.mov` export, or clearly flagged if unexported)
+  c) Other code and creative folders
+  d) Unfinished ideas and goals from old AI chats (only if I approved the Chat History Gate)
+  e) Anything unreadable or skipped (permissions or excluded folders)
 
-4. Optional folder scan (Consent Gate 2 - strictly read-only on source folders):
-   - List the exact default folders you plan to check: Desktop, Documents, Videos, Downloads, and Projects.
-   - Ask if I want to include any extra drive letters or folders, and ask for a plain Yes / No BEFORE scanning them.
-   - Tell me clearly that all source folders are strictly read-only (nothing moved, edited, deleted, copied, or uploaded), and that the scan saves one gitignored summary file at `local/discovery.json` inside `contentos-gui`.
+Step 4 - Set up my top 2-3 starter projects in ContentOS GUI and T3 Code:
+- Recommend the top 2-3 projects for me to pick up first (with one plain sentence on why each is a great starting point) and ask me to confirm which 2-3 I want.
+- Link any confirmed video, editing, or media folders IN PLACE into ContentOS GUI via `watchFolders` in `contentos.config.json`
+  (never copy huge video files, never connect external accounts, and never auto-publish).
+- If we are inside T3 Code, register those confirmed 2-3 projects in my T3 Code workspace and create ONE clean dedicated starter session/thread per project,
+  pre-seeded with a short summary of its key files and past intent - do NOT blast all of them running at once on a $20 plan;
+  keep them ready and waiting for when I click in (if we are in another coding agent, save a short gitignored starter note per project instead).
+- Start our active work in `proof-loop` Stage 1 (First Win) on my #1 chosen project so everything stays simple, verifiable, and under my control.
 
-5. Optional recent AI session peek (Consent Gate 3 - separate Yes / No):
-   - Ask a SEPARATE plain Yes / No before adding `--sessions`, listing the exact standard local folders it checks if present: `~/.claude/projects`, `~/.codex/sessions`, `~/.gemini`, and `~/.t3`.
-   - Confirm it reads only transcript metadata (short snippets <= 200 chars) and never reads `.env`, `oauth_creds.json`, `settings.json`, cookies, or tokens.
-   - After my answers to Gates 2 and 3, run ONE fast scan inside `contentos-gui`:
-     node agent/discover.mjs --roots <my-approved-folders>
-     (append `--sessions` ONLY if I answered Yes to Gate 3).
-
-6. Show me a clean visual Welcome Board:
-   - If your chat UI supports rendering inline HTML, render the board inline; otherwise write a clean local dark/light-mode HTML page to `local/welcome-board.html` inside `contentos-gui` and open it in my browser.
-   - Include clickable file:/// links grouped into these five sections:
-     a) Best projects to pick back up first
-     b) Editing & remaster projects (pair each .prproj / .drp / .aep / CapCut / editing project with its matching newest .mp4/.mov export, or clearly flag if it has not been exported yet)
-     c) Other repos and folders
-     d) Recent unfinished AI sessions (only if I approved Gate 3; short snippets only)
-     e) What couldn't be checked (permissions or skipped folders)
-
-7. Plug in 1-3 projects in place:
-   - Ask me which 1-3 projects or channels I want to plug into ContentOS GUI right now.
-   - Link them IN PLACE via `watchFolders` in `contentos.config.json` (never copy large video files, never touch external accounts, and never auto-publish anything).
-   - For proof-loop, start me in Stage 1 (First Win) inside one chosen folder first so nothing auto-runs until I opt in later.
-
-8. Quick creative interview (encourage me to yap over my mic!):
-   - Once my desk is up, run a relaxed 2-minute interview - one short batch of plain, friendly questions - and invite me to hit my mic / voice dictation and just ramble naturally (messy thoughts, zero formatting needed, talking beats typing here!).
-   - Ask about:
-     a) The dream videos, remasters, or series I actually want to make next.
-     b) 2-3 creators or videos whose pacing, style, or vibe I want to match or beat.
-     c) What usually slows me down or makes me drop a project halfway through.
-     d) What "a win this week" looks like for me (and whether I want to keep my style fast/chill/hype/funny/cinematic).
-   - Distill my answers (only what I actually said, no invented facts) into a short gitignored `local/creative-brief.md` inside `contentos-gui`, then suggest the single easiest first win to tackle together.
+Step 5 - Fun 2-minute creative interview (invite me to hit my mic and yap!):
+- Once my desk and starter projects are set, run a relaxed 2-minute creative interview in one short, friendly message.
+  Encourage me to hit my microphone / voice dictation button and just ramble naturally - messy thoughts, half-baked ideas, and stream-of-consciousness talking are way better than typing!
+- Ask me about:
+  a) Dream videos, remasters, channels, or projects I actually want to make next.
+  b) 2-3 favorite creators, channels, or videos whose pacing, style, or vibe I admire.
+  c) What usually slows me down, drains my energy, or makes me stall out halfway through a project.
+  d) What a real win this week looks like for me (and what vibe fits me best - fast, chill, funny, cinematic, educational, etc.).
+- Save a tight, honest summary (only what I actually said, zero made-up details) to gitignored `contentos-gui/local/creative-brief.md`,
+  then suggest the single easiest first win we can knock out together right now.
 ```
 
 ---
 
 ## What happens next?
 
-- **Start small (Stage 1 - First Win):** Work inside one folder in `proof-loop` + **ContentOS GUI** until the review desk, `/edit` timeline, and voice recorder feel natural.
-- **Scale up only when ready (Stage 3):** When you want multiple existing folders or channels in one workspace, opt in explicitly - your source videos stay in place on disk and every approval still stays local unless you connect an account yourself.
+- **Start focused (`proof-loop` Stage 1 - First Win):** Knock out one real edit, voice take, or project milestone inside your top folder while learning **ContentOS GUI** (`/`, `/tut`, and `/edit`) without burning extra tokens.
+- **Switch projects whenever you want:** Your 2-3 starter threads and linked `watchFolders` stay ready in place on disk, and every draft or publish action stays 100% local unless you explicitly connect an account yourself.

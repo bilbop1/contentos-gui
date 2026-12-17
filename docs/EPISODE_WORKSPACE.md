@@ -2,7 +2,7 @@
 
 Open a video channel in the rail to see its episodes. The address carries the channel choice. All channels clears it. Use the star to pin a channel and the half-circle to switch themes. Calendar shows seven days in Central time. It also shows brands with dated drafts even if they have no review cards.
 
-Watch & decide, Edit & yap and Publish share one player. A review decision concerns the original source. Edits preview on the timeline. For an edited upload, export first, choose Use for upload beside that export, then open Review this file. A draft or a private video still leaves the computer. Marking a cut ready never transfers anything.
+Watch & decide, Edit & yap and Publish share one player. An upload uses the approved original paired with this exact review copy. To send an edited version, first review it as a new cut. Ordinary approval starts private drafts on connected accounts after a five-second undo window. To choose a single destination and visibility yourself, use **Approve this cut without sending** in Publish.
 
 ## Voice
 
@@ -20,19 +20,22 @@ Each top-level key names one app. The optional accounts maps use local channel I
 
 | App | Local settings | Default delivery |
 | --- | --- | --- |
-| youtube | clientId, clientSecret if required, optional accounts | Private video |
+| youtube | clientId, clientSecret if required, optional accounts | Unlisted in Publish, Private on Desk approval |
 | facebook | clientId, clientSecret and pages mapping each channel to one Page ID | Unpublished Page video draft |
 | tiktok | clientId, clientSecret, optional accounts | Creator inbox for completion in the app |
 
 Register the exact loopback URL for each provider. For the default port it is http://127.0.0.1:4178/oauth/youtube/callback with the platform segment changed to facebook or tiktok as appropriate. The provider must support the redirect, permission set and app type. Tokens are encrypted per account in the local SQLite store. On Windows, DPAPI wraps the vault key for the current user. Other hosts use an owner-only key file. Disconnect removes the local grant and retains the account binding. It does not revoke access on the provider.
 
-Check before uploading hashes the chosen file and issues a short-lived confirmation only for a connected destination and approved source. Exports made before source, output and timeline hashes were recorded need a fresh export. A new upload requires a review check box and an explicit send. Public posting on YouTube and Facebook additionally requires typing the channel name twice, once to arm and again to confirm the exact file and settings. Arming expires after 30 minutes or on restart. Individual checks expire after two minutes. TikTok never receives a public post request. Instagram and X are unavailable.
+Publish shows the upload history for this cut first. Review the file, check the account and choose **Post draft (Unlisted)** or **Post draft (Private)**. Anyone with the link can watch an Unlisted video. A Private draft stays with you. One click sends the draft. The button stays disabled until the package passes review and the exact cut has approval.
+
+For an unsent video on YouTube or Facebook, expand **Public posting** and choose **Make Public...**. Check the title and account. All three confirmations are required within two minutes. Cancel starts over. A changed cut invalidates the confirmation. TikTok supports inbox drafts only.
 
 If the platform may have received an upload and the response is missing, the local record remains outcome_unknown across restarts. Check the platform directly. There is no automatic retry for that file and account. An accepted response identifies the provider's receipt. Processing or public visibility may still be pending.
 
 ## Verification and boundaries
 
-The static comparison favored channel grouping, stable media elements and pinned actions. A reference implementation that shares a video between tabs informed the player lifetime. Automatic posting and automatic approval were excluded. The reference project was never run. The independent visual comparison used matching partial desktop views of the prior and revised editor. Both reviewers favored the channel list. The split episode result prompted matching titles and a larger preview control. In a second blind round, both orders favored the revised screen for channel and episode clarity. Both favored the prior screen for preview size in the default layout. Two of three visible criteria therefore passed both orders against the prior editor. Neither crop established publishing safety or full editing performance. The larger preview mode was outside the ballot.
+The static comparison favored channel grouping, stable media elements and pinned actions. A reference implementation that shares a video between tabs informed the player lifetime. Automatic posting and automatic approval were excluded. The reference project was never run. The independent visual comparison used matching partial desktop views of the prior and revised editor. Both reviewers favored the channel list. The split episode result prompted matching titles and a larger preview control. In a second blind round, both orders favored the
+revised screen for channel and episode clarity. Both favored the prior screen for preview size in the default layout. Two of three visible criteria therefore passed both orders against the prior editor. Neither crop established publishing safety or full editing performance. The larger preview mode was outside the ballot.
 
 Tests use generated fixtures, isolated local storage and simulated provider responses. The real provider grants and uploads require separate owner authorization and have not been exercised. The live desktop and phone-sized checks use background Edge at fixed viewport sizes. They do not prove real phone hardware or live microphone accuracy.
 

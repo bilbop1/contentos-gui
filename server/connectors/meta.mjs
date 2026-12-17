@@ -1,8 +1,6 @@
-// Desk side of the official Meta connector: the local vault, the safety interlocks and the
-// audit trail. Out of the box it is disconnected and every call is a dry run that touches no
-// network. A live post needs all of: a connected Page, an owner approval on the exact file, a
-// clear gate, a matching destination, a timed arm, a typed phrase, a one-use confirmation from
-// a preflight of the same payload and an idempotency key that has never been used.
+// Manual public posts require three confirmations of the approved payload.
+// Approval can only save a draft or reserve a future slot on an opted-in Page.
+import { confirmations } from './confirmation.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -15,7 +13,6 @@ import { formats } from '../../studio/rules.mjs';
 import { metaGraph, GraphError, scrub, scopes, SCHEDULE_MIN, SCHEDULE_MAX, PHOTO_LIMIT } from './meta-graph.mjs';
 
 const sha = (v) => createHash('sha256').update(v).digest('hex');
-const clock = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit' });
 const stamp = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const fold = (s) => String(s ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 const needed = scopes.filter((s) => s !== 'pages_show_list');
@@ -107,7 +104,6 @@ export function metaConnector({
   baseUrl = process.env.CONTENTOS_META_GRAPH_URL,
   version = process.env.CONTENTOS_META_GRAPH_VERSION,
   fetch,
-  armMinutes = 30,
 }) {
   const graph = metaGraph({ baseUrl, version: version || undefined, fetch });
   const safe = vault(dir);
@@ -118,8 +114,7 @@ export function metaConnector({
     'Check the saved Page aliases.');
   const known = new Set(); // every credential this process has seen, for scrubbing and the leak check
   const clean = (text) => scrub(text, [...known]);
-  const confirms = new Map();
-  let armedUntil = 0;
+  const confirms = confirmations(now);
 
   const db = new DatabaseSync(join(dir, 'connectors.sqlite'));
   db.exec(
@@ -161,27 +156,25 @@ export function metaConnector({
   db.exec(`CREATE TABLE IF NOT EXISTS page_optin(page TEXT PRIMARY KEY, mode TEXT, stamp TEXT);
     CREATE TABLE IF NOT EXISTS due_comments(key TEXT PRIMARY KEY, body TEXT NOT NULL);
     UPDATE meta_publish SET comment_state='uncertain' WHERE comment_state='sending';`);
-  const preference = () => db.prepare('SELECT mode FROM page_preferences WHERE id=1').get()?.mode || 'draft';
+  // Old instant preferences must never become an active plan.
+  const preference = () => db.prepare('SELECT mode FROM page_preferences WHERE id=1').get()?.mode === 'schedule' ? 'schedule' : 'draft';
   function setMode(input) {
-    requireValue(['schedule','draft','instant'].includes(input.mode),'Choose what happens on approval.');
+    requireValue(['schedule','draft'].includes(input.mode),'Choose drafts or scheduling.',400);
     const c=safe.read();
-    if (input.unlock != null) requireValue(c && input.page===c.page.id && input.unlock==='meta unlocked','Type meta unlocked for this Page.',403);
+    if (input.enabled != null) requireValue(typeof input.enabled === 'boolean' && c && input.page===c.page.id,'Check the connected Page.',409);
     db.prepare('DELETE FROM page_optin').run();
-    if (input.unlock) db.prepare('INSERT INTO page_optin VALUES (?,?,?)').run(c.page.id,input.mode,randomBytes(12).toString('hex'));
+    if (input.enabled) db.prepare('INSERT INTO page_optin VALUES (?,?,?)').run(c.page.id,input.mode,randomBytes(12).toString('hex'));
     db.prepare('INSERT OR REPLACE INTO page_preferences VALUES (1,?)').run(input.mode);
-    armedUntil=0;
+    confirms.clear();
     return [status()];
   }
-  const armed = () => armedUntil > now();
   function status() {
     const c = safe.read();
-    const live = !!c && armed();
     return {
       connector: 'meta-graph', afterApproval:preference(), unlocked:!!optIn(c),
       state: c ? 'connected' : 'disconnected',
-      label: !c ? 'Disconnected · Dry-run ready' : session() ? 'Connected · '+({schedule:'Auto-schedule',draft:'Save drafts',instant:'Instant publish'})[preference()] : live ? 'Connected · Live armed until ' + clock.format(armedUntil) + ' CT' : 'Connected · Dry run',
-      mode: live ? 'live_armed' : 'dry_run',
-      live: { armed: live, until: live ? armedUntil : null, minutes: armMinutes },
+      label: !c ? 'Disconnected · Dry-run ready' : session() ? 'Connected · '+({schedule:'Auto-schedule',draft:'Save drafts'})[preference()] : 'Connected · Dry run',
+      mode: session() ? preference() : 'dry_run',
       api: { host: graph.host, version: graph.version, mock: graph.mock },
       app: c ? { id: c.appId } : null,
       page: c ? { id: c.page.id, name: c.page.name } : null,
@@ -198,7 +191,6 @@ export function metaConnector({
             connectedAt: c.connectedAt,
           }
         : { stored: false },
-      phrases: c ? { arm: 'ARM ' + c.page.name, publish: 'PUBLISH ' + c.page.name } : null,
       instagram: 'scaffold',
       guide: 'https://developers.facebook.com/apps/',
     };
@@ -239,7 +231,6 @@ export function metaConnector({
       requireValue(info.valid && (!info.profile || String(info.profile) === page.id), 'Meta did not confirm a valid Page credential.');
       const missing = needed.filter((s) => !info.scopes.includes(s));
       requireValue(!missing.length, 'Missing permission' + (missing.length > 1 ? 's' : '') + ': ' + missing.join(', ') + '. Add them in the Graph API Explorer and generate a new token.');
-      armedUntil = 0;
       confirms.clear();
       safe.save(
         { appId, page: { id: page.id, name: page.name }, connectedAt: now(), checkedAt: now(), valid: true, expiresAt: info.expiresAt, scopes: info.scopes },
@@ -270,14 +261,14 @@ export function metaConnector({
       const missing = needed.filter((x) => !info.scopes.includes(x));
       const ok = info.valid && !missing.length && page.id === c.page.id;
       safe.update({ checkedAt: now(), valid: ok, expiresAt: info.expiresAt, scopes: info.scopes, page: { id: c.page.id, name: page.name || c.page.name } });
-      if (!ok) armedUntil = 0;
+      if (!ok) confirms.clear();
       record('verify', ok ? 'ok' : 'failed', { status: 200, page: c.page.id, valid: info.valid, missing });
       return [{ ...status(), health: { ok, valid: info.valid, missing, expires: info.expiresAt ? stamp.format(info.expiresAt) + ' CT' : 'never' } }];
     } catch (e) {
       if (e instanceof GraphError) {
         if (e.definite) {
           safe.update({ checkedAt: now(), valid: false });
-          armedUntil = 0;
+          confirms.clear();
         }
         record('verify', 'failed', { status: e.definite ? 200 : 502, page: c.page.id, error: e.message, code: e.code, trace: e.trace });
         if (e.definite) return [{ ...status(), health: { ok: false, valid: false, error: clean(e.message) } }];
@@ -290,27 +281,8 @@ export function metaConnector({
     const c = safe.read();
     db.prepare('DELETE FROM page_optin').run();
     safe.wipe();
-    armedUntil = 0;
     confirms.clear();
     record('disconnect', 'ok', { status: 200, page: c?.page.id ?? null, had: !!c });
-    return [status()];
-  }
-
-  function arm(input) {
-    const c = safe.read();
-    if (input.armed === false) {
-      armedUntil = 0;
-      record('arm', 'ok', { status: 200, page: c?.page.id ?? null, armed: false });
-      return [status()];
-    }
-    requireValue(c, 'No Page is connected. Publishing stays in dry run.', 412);
-    requireValue(c.valid !== false, 'The stored connection failed its last health check. Verify it first.', 412);
-    if (input.confirmPhrase !== 'ARM ' + c.page.name) {
-      record('arm', 'refused', { status: 403, page: c.page.id });
-      requireValue(false, 'Type the arm phrase exactly: ARM ' + c.page.name, 403);
-    }
-    armedUntil = now() + armMinutes * 60000;
-    record('arm', 'ok', { status: 200, page: c.page.id, armed: true, until: armedUntil });
     return [status()];
   }
 
@@ -386,11 +358,12 @@ export function metaConnector({
     if (!c) blockers.push('No Page is connected.');
     else {
       if (!match) blockers.push('This post is addressed to ' + (post?.account ?? 'no account') + ' but the connected Page is ' + c.page.name + '.');
-      if (!armed()) blockers.push('Live publishing is not armed.');
+      if (c.valid === false) blockers.push('Test the Page connection first.');
+      if (scheduleAt != null && (!session() || preference() !== 'schedule')) blockers.push('Enable scheduling for this Page first.');
     }
     const ready = checks.every((x) => x.ok);
     const key = c && item.hash ? sha(item.hash + c.page.id) : null;
-    const digest = sha(JSON.stringify([item.id, item.hash, c?.page.id ?? null, format, caption, comment, link, scheduleAt]));
+    const digest = sha(JSON.stringify([item.id, item.hash, item.title, item.package?.signature, latest?.seq, c?.page.id, c?.page.name, format, caption, comment, link, scheduleAt]));
     const timing = scheduleAt == null ? { published: true } : { published: false, scheduled_publish_time: Math.round(scheduleAt / 1000) };
     const target = c ? c.page.id : '{page_id}';
     const payload = {
@@ -411,6 +384,7 @@ export function metaConnector({
     network: 'none',
     item: p.item.id,
     title: p.item.title,
+    page: p.c?.page,
     state: p.c ? 'connected' : 'disconnected',
     ready: p.ready,
     gateBlocked: p.gateBlocked,
@@ -426,14 +400,18 @@ export function metaConnector({
     const p = await inspect(input);
     const out = view(p);
     out.confirm = null;
-    if (p.ready && p.c && p.match) {
-      for (const [k, v] of confirms) if (v.expires <= now()) confirms.delete(k);
-      const once = randomBytes(18).toString('hex');
-      confirms.set(once, { digest: p.digest, expires: now() + 10 * 60000 });
-      out.confirm = { phrase: 'PUBLISH ' + p.c.page.name, confirmToken: once, expires: now() + 10 * 60000 };
-    }
+    if (out.live.ready) out.confirm = confirms.begin(p.digest,p.scheduleAt == null ? 'public' : 'schedule');
     record('preflight', p.ready ? 'ok' : 'refused', { mode: 'dry_run', status: 200, ...about(p), failed: p.checks.filter((x) => !x.ok).map((x) => x.id) });
     return [out];
+  }
+
+  async function step(input) {
+    const p = await inspect(input);
+    requireValue(p.ready && !p.blockers.length && p.scheduleAt == null && input.idempotencyKey === p.key,
+      'Check the Page and approved post again.',409);
+    const result = confirms.advance(input,p.digest);
+    if (result.confirmToken) record('Public publish confirmed (3/3)','ok',about(p));
+    return [result];
   }
 
   async function publish(input, automatic) {
@@ -453,25 +431,25 @@ export function metaConnector({
     }
     if (!p.c) return refuse('No Page is connected. Publishing stays in dry run.', 412);
     if (p.c.valid === false) return refuse('The saved Facebook connection failed its last check. Test it first.', 412);
-    if ((!automatic || automatic.mode==='instant') && !armed()) return refuse('Live publishing is not armed.', 412);
     if (!p.match) return refuse(p.blockers[0], 409);
     if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey !== p.key) return refuse('Run the check for this post and Page again, then send the key it gives you.', 400);
+    if (p.scheduleAt != null && p.blockers.length) return refuse(p.blockers[0],409);
     if (automatic) {
-      if (!automatic.plan || automatic.plan!==session() || automatic.mode!==preference() || automatic.account!==p.c.page.id ||
+      if (!['draft','schedule'].includes(automatic.mode) || !automatic.plan || automatic.plan!==session() || automatic.mode!==preference() || automatic.account!==p.c.page.id ||
           p.item.decision?.seq!==automatic.seq || (automatic.mode==='schedule' && p.scheduleAt==null)) return refuse('Check the Page and approval again.',409);
     } else {
-      if (input.confirmPhrase !== 'PUBLISH ' + p.c.page.name) return refuse('Type the publish phrase exactly: PUBLISH ' + p.c.page.name, 403);
-      const pending = typeof input.confirmToken === 'string' ? confirms.get(input.confirmToken) : null;
-      if (pending) confirms.delete(input.confirmToken);
-      if (!pending || pending.expires <= now() || pending.digest !== p.digest)
-        return refuse('That confirmation expired or the post changed. Run the check again.', 403);
+      try {
+        confirms.finish(input.confirmToken,p.digest,p.scheduleAt == null ? 'public' : 'schedule');
+      } catch (error) {
+        return refuse(error.message,error.status);
+      }
     }
     const draft = automatic?.mode === 'draft';
     const s = safe.open();
     known.add(s.appSecret).add(s.pageToken);
     const before = row(p.key);
     const retryComment = before?.state === 'published' && before.comment_state === 'failed' && !!before.post_id && !!p.comment && p.scheduleAt == null;
-    if (before && !retryComment)
+    if (before && (!retryComment || automatic || p.scheduleAt != null))
       return refuse(
         before.state === 'published'
           ? 'Already published to this Page. Nothing was sent again.'
@@ -545,6 +523,7 @@ export function metaConnector({
         }
       db.prepare('UPDATE meta_publish SET comment_id=?,comment_state=?,comment_error=?,finished=? WHERE key=?').run(commentId, commentState, commentError, now(), p.key);
     }
+    commentRevision++;
     const done = receipt(row(p.key));
     record('publish', commentState === 'failed' || commentState === 'uncertain' ? 'partial' : 'ok', {
       mode,
@@ -571,24 +550,23 @@ export function metaConnector({
   }
   function session() {
     const choice=optIn(safe.read());
-    if (!choice || (choice.mode==='instant' && !armed())) return '';
-    return choice.mode+'-'+choice.stamp+(choice.mode==='instant'?'-'+armedUntil:'');
+    return choice ? choice.mode+'-'+choice.stamp : '';
   }
   function plan(item) {
     if (item.post?.platform!=='facebook' || item.kind==='video' || !item.package?.ready || !session()) return;
     const [target]=targets(item);
     if (!target?.enabled) return;
     item.plan=session();
-    const label={schedule:'Approve & schedule',instant:'Approve & publish',draft:'Approve & save draft'}[target.mode];
+    const label={schedule:'Approve & schedule',draft:'Approve & save draft'}[target.mode];
     if (item.owner) {
       item.receipt=target.mode==='schedule' ? 'Facebook will post this at least 15 minutes from now.' :
-        target.mode==='instant' ? 'Facebook will post this after the five-second undo window.' : 'This stays unpublished on Facebook.';
+        'This stays unpublished on Facebook.';
       item.verdict=item.receipt;
       item.recommendation={action:'approve',label,why:item.receipt};
     }
   }
   async function afterApproval(item,target) {
-    if (!target.enabled || item.plan!==session() || target.mode!==preference()) return {state:'locked'};
+    if (!['draft','schedule'].includes(target.mode) || !target.enabled || item.plan!==session() || target.mode!==preference()) return {state:'locked'};
     let slot=null;
     if (target.mode==='schedule') {
       const step=15*60000;
@@ -600,7 +578,7 @@ export function metaConnector({
       {...target,seq:item.decision.seq,plan:item.plan});
     if (!out.delivered) return {state:out.uncertain || out.duplicate ? 'check':'failed'};
     const id=out.receipt.postId || out.receipt.photoId;
-    return {state:slot?'scheduled':target.mode==='draft'?'saved':'posted',id,slot};
+    return {state:slot?'scheduled':'saved',id,slot};
   }
   async function cancel(entry) {
     const c=safe.read();
@@ -660,7 +638,7 @@ export function metaConnector({
     } else {
       requireValue(method === 'POST', 'Unknown route.', 404);
       requireValue(input && typeof input === 'object' && !Array.isArray(input), 'Expected input.', 400);
-      const routes = { preflight, publish, connect, verify, disconnect, arm, mode:setMode };
+      const routes = { preflight, publish, connect, verify, disconnect, step, mode:setMode };
       requireValue(Object.hasOwn(routes, action), 'Unknown route.', 404);
       out = await routes[action](input);
     }

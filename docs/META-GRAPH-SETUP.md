@@ -40,11 +40,11 @@ Use the mode toggle in the app dashboard toolbar to switch to **Live**. Meta ask
 
 No endpoint returns a credential, a prefix of one or its length. The drawer shows dots. **Disconnect** erases the stored file. To cut access on Meta's side as well, remove the app under your Facebook **Business integrations** settings or reset the App Secret.
 
-Anyone who can reach the desk can use the connector, the same as every other part of the studio. Keep local network access tight.
+Use the host computer to change settings or send a post. Keep local network access tight.
 
 ## What happens on approval
 
-Choose Draft / Hold, Auto-schedule or Instant publish and type `meta unlocked` to enable that choice on this Page. The default selection is Draft / Hold. Only later approvals use the saved choice. Undo within five seconds to stop the transfer. Scheduled posts are at least 15 minutes ahead. Cancel a scheduled post from Decided up to a minute before it goes live. Drafts stay unpublished. Instant publish also requires a 30-minute ARM. Changing the setting or disconnecting clears the opt-in.
+Choose **Draft / Hold** or **Auto-schedule**, then enable the choice for the named Page. The default selection is **Draft / Hold**, and the initial selection alone sends nothing. Only later approvals use the saved choice. Undo within five seconds to stop the transfer. Scheduled posts are at least 15 minutes ahead. Cancel from Decided up to a minute before the slot. Drafts stay unpublished. Changing the setting or disconnecting clears the opt-in. Approve cannot post immediately.
 
 ## Checks for a separate manual live post
 
@@ -55,19 +55,12 @@ All of these are enforced by the server, not just the screen:
 3. The Operator Gate is clear. A held post cannot be approved or published.
 4. The post is addressed to the connected Page by name. A post written for another account is refused.
 5. The file is a real JPEG or PNG under 10 MB and still matches its SHA-256.
-6. Live publishing is armed. Arming needs the typed phrase `ARM <Page name>`, lasts 30 minutes and ends when the desk restarts.
-7. The publish call carries the typed phrase `PUBLISH <Page name>`, a one-use confirmation from a preflight of the same payload issued within the last 10 minutes, and the idempotency key for this file and Page.
-8. That key has never been used. A double click or a retry gets the first receipt back and sends nothing.
-
-Without `mode: "live"` the publish endpoint is a dry run. It returns the exact request and sends nothing.
+6. The server checks three separate confirmations in order. Each consumes a fresh challenge for this exact post and Page. The chain expires after two minutes.
+7. The final request must have the one-use confirmation and a matching idempotency key. A repeated request cannot create a second post.
 
 ## How a manual live post goes out
 
-There is no publish button in the studio yet. A live post is three calls, made on your explicit word for that exact post:
-
-1. `POST /api/connectors/meta/preflight` with the item. It returns the exact payload, the idempotency key and the confirmation.
-2. Arm from the drawer.
-3. `POST /api/connectors/meta/publish` with `mode: "live"` and the three confirmations.
+In the Facebook Page drawer, expand **Public posting** and choose **Make Public...** beside an approved, unsent post. Check the title and Page. Cancel is selected first. Confirm three times to publish. Closing the dialog discards progress. See the [API details](API.md#meta-connector).
 
 The photo goes up as a binary upload from the local file. No public address or tunnel is involved. As soon as Meta returns the post ID the first comment is posted as the Page, and the receipt records the post ID, the photo ID and the comment ID.
 
@@ -75,7 +68,7 @@ The photo goes up as a binary upload from the local file. No public address or t
 
 - **Pinning.** The Graph API can post the first comment. It cannot pin it. Pin it by hand on the post.
 - **Scheduling.** A scheduled time must be 10 minutes to 30 days ahead. The desk saves the first comment locally. Keep the desk running and the Page connected. It checks every minute after the slot and sends the comment once Facebook confirms the post is public. If the result is uncertain, check Facebook before adding anything yourself.
-- **Formats.** Photo posts and text or link posts. Video is not wired yet.
+- **Formats.** This drawer handles photos, text and links. Use Publish in the episode workspace for Facebook video drafts.
 - **Instagram.** Scaffolded on the same client and reachable from no route. Instagram takes media by public address or resumable upload, so it needs its own design before it can post.
 - **Unknown outcome.** If the connection drops mid-upload the post may or may not exist. The key stays locked and nothing is retried until someone checks the Page.
 - **Health.** The Page credential does not expire, but Meta invalidates it if you change your Facebook password, lose your role on the Page or reset the App Secret. **Test token** in the drawer asks Meta directly.

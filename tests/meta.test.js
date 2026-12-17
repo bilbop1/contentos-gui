@@ -209,29 +209,34 @@ async function desk(t, f, mock, options = {}) {
     return res.json();
   }
   const connect = () => meta('connect', { appId: APP, appSecret: APP_SECRET, userToken: USER, pageId: PAGE });
-  const arm = () => meta('arm', { armed: true, confirmPhrase: 'ARM Harbor Kitchen' });
-  // The full owner path for one item: preflight, then the live call with everything it returned.
+  async function confirmed(pre) {
+    let grant = pre.confirm;
+    for (const step of [1,2,3]) {
+      assert.equal(grant.confirmToken,undefined);
+      const [code,next] = await meta('step',{item:pre.item,idempotencyKey:pre.idempotencyKey,step,challenge:grant.challenge});
+      assert.equal(code,200);
+      grant=next;
+    }
+    return grant.confirmToken;
+  }
   async function live(id, more = {}) {
     const [, pre] = await meta('preflight', { item: 'kitchen.' + id, ...more });
-    assert.ok(pre.confirm, 'preflight gave no confirmation for ' + id + ': ' + JSON.stringify(pre.checks));
+    assert.ok(pre.confirm, 'preflight gave no confirmation for ' + id);
     return meta('publish', {
-      item: 'kitchen.' + id,
-      mode: 'live',
-      idempotencyKey: pre.idempotencyKey,
-      confirmPhrase: pre.confirm.phrase,
-      confirmToken: pre.confirm.confirmToken,
+      item: pre.item, mode: 'live', idempotencyKey: pre.idempotencyKey,
+      confirmToken: more.scheduleAt ? pre.confirm.confirmToken : await confirmed(pre),
       ...more,
     });
   }
   const stores = () => fs.readdirSync(dir).filter((name) => name.startsWith('connectors.sqlite')).map((name) => fs.readFileSync(join(dir, name)).toString('latin1'));
-  return { checkComments:server.checkComments, url, dir, seen, get, meta, item, decide, connect, arm, live, stores, touched: () => touched };
+  return { checkComments:server.checkComments, url, dir, seen, get, meta, item, decide, connect, confirmed, live, stores, touched: () => touched };
 }
 
 test('a short-lived login becomes a sealed permanent Page credential that no endpoint ever returns', async (t) => {
   const mock = await mockGraph(t);
   const c = await desk(t, fixture(t), mock);
   const before = await c.get('connectors/meta/status');
-  assert.deepEqual([before.state, before.label, before.mode, before.credential.stored], ['disconnected', 'Disconnected · Dry-run ready', 'dry_run', false]);
+  assert.deepEqual([before.state, before.afterApproval, before.unlocked, before.label, before.mode, before.credential.stored], ['disconnected', 'draft', false, 'Disconnected · Dry-run ready', 'dry_run', false]);
   assert.deepEqual(before.api, { host: new URL(mock.url).host, version: 'v25.0', mock: true });
 
   for (const bad of [{ appId: 'abc' }, { appId: APP, appSecret: 'x' }, { appId: APP, appSecret: APP_SECRET, userToken: 'short' }])
@@ -261,7 +266,7 @@ test('a short-lived login becomes a sealed permanent Page credential that no end
   mock.log.length = 0;
   const [ok, on] = await c.connect();
   assert.equal(ok, 200);
-  assert.deepEqual([on.state, on.label, on.mode, on.live.armed], ['connected', 'Connected · Dry run', 'dry_run', false]);
+  assert.deepEqual([on.state, on.label, on.mode, on.unlocked], ['connected', 'Connected · Dry run', 'dry_run', false]);
   assert.deepEqual([on.page, on.app], [{ id: PAGE, name: 'Harbor Kitchen' }, { id: APP }]);
   assert.deepEqual([on.credential.stored, on.credential.expires, on.credential.valid, on.credential.masked], [true, 'never', true, '••••••••••••']);
   // The exchange is exactly the three documented calls, in order.
@@ -291,11 +296,11 @@ test('a short-lived login becomes a sealed permanent Page credential that no end
   assert.deepEqual(mock.log.map((e) => e.method + ' ' + e.path), ['GET debug_token', 'GET ' + PAGE]);
   assert.equal(mock.log[1].auth, 'Bearer ' + PAGE_TOKEN);
   clean(JSON.stringify(health), 'verify');
-  // A revoked credential is reported, blocks arming and is still never echoed.
+  // A revoked credential is reported, blocks publishing and is still never echoed.
   mock.knobs.valid = false;
   const [, sick] = await c.meta('verify');
-  assert.deepEqual([sick.health.ok, sick.credential.valid, sick.live.armed], [false, false, false]);
-  assert.equal((await c.arm())[0], 412);
+  assert.deepEqual([sick.health.ok, sick.credential.valid, sick.unlocked], [false, false, false]);
+  assert.equal((await c.meta('arm',{}))[0],404);
   mock.knobs.valid = true;
   assert.equal((await c.meta('verify'))[1].health.ok, true);
 
@@ -334,10 +339,10 @@ test('disconnected preflight and dry run build the exact request and never touch
   // Publish defaults to a dry run. Asking for live while disconnected is refused.
   const [dry, run] = await c.meta('publish', { item: 'kitchen.card' });
   assert.deepEqual([dry, run.mode, run.delivered], [200, 'dry_run', false]);
-  const [live, no] = await c.meta('publish', { item: 'kitchen.card', mode: 'live', idempotencyKey: 'x', confirmPhrase: 'PUBLISH Harbor Kitchen', confirmToken: 'y' });
+  const [live, no] = await c.meta('publish', { item: 'kitchen.card', mode: 'live', idempotencyKey: 'x', confirmToken: 'y' });
   assert.deepEqual([live, no.delivered], [412, false]);
   assert.match(no.error, /No Page is connected/);
-  assert.equal((await c.arm())[0], 412);
+  assert.equal((await c.meta('arm',{}))[0],404);
   // An unapproved item still gets a readable preflight that says why it is not ready.
   const [, cold] = await c.meta('preflight', { item: 'kitchen.later' });
   assert.deepEqual([cold.ready, cold.approved, cold.checks.find((x) => x.id === 'approval').note], [false, false, "You haven't approved this one yet."]);
@@ -360,7 +365,7 @@ test('disconnected preflight and dry run build the exact request and never touch
   assert.equal((await fetch(c.url + '/api/publish', { method: 'POST', headers: { 'If-Match': '0' }, body: '{}' })).status, 404);
 });
 
-test('unapproved, gate-held, misaddressed, unarmed and unconfirmed posts are refused before any request leaves', async (t) => {
+test('unapproved, gate-held, misaddressed and unconfirmed posts are refused before any request leaves', async (t) => {
   const mock = await mockGraph(t);
   const f = fixture(t);
   let skew = 0;
@@ -402,44 +407,32 @@ test('unapproved, gate-held, misaddressed, unarmed and unconfirmed posts are ref
   await c.decide('yt','approve',409);
   assert.deepEqual(await said('yt'), [422, 'This item is not a Facebook Page post.']);
 
-  // Approved and clean, but live publishing is not armed.
   await c.decide('card');
   const [, pre] = await c.meta('preflight', { item: 'kitchen.card' });
-  assert.deepEqual([pre.ready, pre.live.blockers], [true, ['Live publishing is not armed.']]);
+  assert.deepEqual([pre.ready, pre.live.blockers], [true, []]);
   assert.equal(pre.idempotencyKey, sha((await c.item('card')).hash + PAGE));
   assert.equal(pre.payload.path, '/' + PAGE + '/photos');
-  assert.equal(pre.confirm.phrase, 'PUBLISH Harbor Kitchen');
-  const full = { mode: 'live', idempotencyKey: pre.idempotencyKey, confirmPhrase: pre.confirm.phrase, confirmToken: pre.confirm.confirmToken };
-  assert.deepEqual(await said('card', full), [412, 'Live publishing is not armed.']);
-  assert.equal((await c.meta('arm', { armed: true, confirmPhrase: 'arm harbor kitchen' }))[0], 403);
-  assert.equal((await c.meta('arm', { armed: true }))[0], 403);
-  const [, on] = await c.arm();
-  assert.deepEqual([on.mode, on.live.armed], ['live_armed', true]);
-  assert.match(on.label, /^Connected · Live armed until \d+:\d\d [AP]M CT$/);
-  // Armed, yet each missing confirmation still stops it.
+  const full = { mode: 'live', idempotencyKey: pre.idempotencyKey };
+  assert.equal((await publish('card',full))[0],409);
+  assert.equal((await c.meta('step',{...full,item:pre.item,challenge:pre.confirm.challenge,step:3}))[0],409);
   assert.equal((await publish('card', { ...full, idempotencyKey: undefined }))[0], 400);
   assert.equal((await publish('card', { ...full, idempotencyKey: sha('other') }))[0], 400);
-  assert.equal((await publish('card', { ...full, confirmPhrase: 'PUBLISH' }))[0], 403);
-  assert.equal((await publish('card', { ...full, confirmToken: undefined }))[0], 403);
-  // A confirmation issued for another post does not fit this one.
   await c.decide('tip');
   const [, tip] = await c.meta('preflight', { item: 'kitchen.tip' });
-  assert.equal((await publish('card', { ...full, confirmToken: tip.confirm.confirmToken }))[0], 403);
-  // A confirmation is bound to the previewed payload: adding a schedule afterwards voids it.
-  assert.equal((await publish('card', { ...full, scheduleAt: Date.now() + 3600000 }))[0], 403);
+  assert.equal((await publish('card', { ...full, confirmToken:await c.confirmed(tip) }))[0],409);
+  assert.equal((await publish('card', { ...full, scheduleAt: Date.now() + 3600000 }))[0],409);
   // A post addressed to another account never reaches the connected Page.
   await c.decide('other');
   const [, wrong] = await c.meta('preflight', { item: 'kitchen.other' });
   assert.deepEqual([wrong.confirm, wrong.live.ready], [null, false]);
   assert.deepEqual(
-    await said('other', { mode: 'live', idempotencyKey: wrong.idempotencyKey, confirmPhrase: 'PUBLISH Harbor Kitchen', confirmToken: 'none' }),
+    await said('other', { mode: 'live', idempotencyKey: wrong.idempotencyKey, confirmToken: 'none' }),
     [409, 'This post is addressed to Northlight Motors but the connected Page is Harbor Kitchen.'],
   );
-  // Arming runs out on its own.
   const [, fresh] = await c.meta('preflight', { item: 'kitchen.card' });
-  skew = 31 * 60000;
-  assert.equal((await c.get('connectors/meta/status')).mode, 'dry_run');
-  assert.equal((await publish('card', { ...full, confirmToken: fresh.confirm.confirmToken }))[0], 412);
+  const confirmToken = await c.confirmed(fresh);
+  skew = 3 * 60000;
+  assert.equal((await publish('card', { ...full, confirmToken }))[0], 409);
   // Only the three connect calls ever left the desk.
   assert.deepEqual([mock.log.length, c.touched()], [0, 3]);
   clean(c.seen.join('\n'), 'an API answer');
@@ -450,7 +443,6 @@ test('an approved post uploads the real JPEG, posts the first comment, keeps a r
   const f = fixture(t);
   const c = await desk(t, f, mock);
   await c.connect();
-  await c.arm();
   for (const id of ['card', 'note', 'later']) await c.decide(id);
   mock.log.length = 0;
   const [status, out] = await c.live('card');
@@ -488,9 +480,9 @@ test('an approved post uploads the real JPEG, posts the first comment, keeps a r
   // A double click: two identical live calls at once produce one post.
   const [, pre] = await c.meta('preflight', { item: 'kitchen.note' });
   assert.deepEqual(pre.payload.fields, { message: COPY, link: 'https://example.org/stew', published: true });
-  const body = { item: 'kitchen.note', mode: 'live', idempotencyKey: pre.idempotencyKey, confirmPhrase: pre.confirm.phrase, confirmToken: pre.confirm.confirmToken };
+  const body = { item: 'kitchen.note', mode: 'live', idempotencyKey: pre.idempotencyKey, confirmToken:await c.confirmed(pre) };
   const pair = await Promise.all([c.meta('publish', body), c.meta('publish', body)]);
-  assert.deepEqual(pair.map((x) => x[0]).sort(), [200, 403]);
+  assert.deepEqual(pair.map((x) => x[0]).sort(), [200, 409]);
   const feed = mock.posts('/feed');
   assert.equal(feed.length, 1);
   assert.deepEqual([feed[0].form.message, feed[0].form.link, feed[0].form.published], [COPY, 'https://example.org/stew', 'true']);
@@ -502,6 +494,7 @@ test('an approved post uploads the real JPEG, posts the first comment, keeps a r
   assert.equal((await c.meta('preflight', { item: 'kitchen.later', scheduleAt: Date.now() + 60000 }))[1].ready, false);
   assert.equal((await c.meta('publish', { item: 'kitchen.later', scheduleAt: Date.now() + 40 * 86400000 }))[0], 422);
   const when = Date.now() + 2 * 3600000;
+  await c.meta('mode',{mode:'schedule',page:PAGE,enabled:true});
   const [sched, later] = await c.live('later', { scheduleAt: when });
   assert.deepEqual([sched, later.receipt.comment, later.receipt.commentId, later.receipt.scheduledFor], [200, 'pending_due', null, when]);
   const last = mock.posts('/photos').at(-1);
@@ -515,7 +508,6 @@ test('a refusal frees the key, an unknown outcome locks it and a failed first co
   const mock = await mockGraph(t);
   const c = await desk(t, fixture(t), mock);
   await c.connect();
-  await c.arm();
   for (const id of ['refused', 'lost', 'tip']) await c.decide(id);
   mock.log.length = 0;
   // Meta answers no: nothing exists, the trace is kept and a corrected retry may go.
@@ -672,16 +664,10 @@ test('the connector drawer opens only from the palette, connects in place and ne
   clean(doc.querySelector('.layer').innerHTML, 'the drawer');
   assert.match(doc.querySelector('.mg-rows').textContent, /Harbor Kitchen.*••••••••••••.*expires never.*Stored/s);
   assert.equal(doc.querySelectorAll('.mg-form input').length, 0);
-  // Arming needs the typed phrase. A wrong one changes nothing.
-  type('armPhrase', 'ARM');
-  doc.querySelector('[data-mg-act="arm"]').click();
-  await wait(() => /Type the arm phrase exactly/.test(doc.querySelector('#toasts').textContent));
-  assert.equal((await c.get('connectors/meta/status')).live.armed, false);
-  type('armPhrase', 'ARM Harbor Kitchen');
-  doc.querySelector('[data-mg-act="arm"]').click();
-  await wait(() => /Armed until/.test(doc.querySelector('.mg-live')?.textContent ?? ''));
-  doc.querySelector('[data-mg-act="disarm"]').click();
-  await wait(() => /Off/.test(doc.querySelector('.mg-live h3')?.textContent ?? ''));
+  assert.equal(doc.querySelector('[data-mg-act="arm"],option[value="instant"]'),null);
+  doc.querySelector('[data-mg-act="unlock"]').click();
+  await wait(()=>doc.querySelector('[data-mg-act="lock"]'));
+  assert.equal((await c.get('connectors/meta/status')).unlocked,true);
   doc.querySelector('[data-mg-act="verify"]').click();
   await wait(() => /Healthy/.test(doc.querySelector('.mg-rows')?.textContent ?? ''));
   doc.querySelector('[data-mg-act="disconnect"]').click();
@@ -694,7 +680,7 @@ test('the connector drawer opens only from the palette, connects in place and ne
 test('Page approvals stay local until unlocked, then reserve cancellable slots or save explicit drafts',async t=>{
   const mock=await mockGraph(t), f=fixture(t), c=await desk(t,f,mock);
   await c.connect();
-  const unlock=(mode='schedule')=>c.meta('mode',{mode,page:PAGE,unlock:'meta unlocked'});
+  const unlock=(mode='schedule')=>c.meta('mode',{mode,page:PAGE,enabled:true});
   const result=async id=>{
     for(let n=0;n<120;n++) {
       const d=(await c.item(id)).drafts?.[0];
@@ -703,7 +689,6 @@ test('Page approvals stay local until unlocked, then reserve cancellable slots o
     }
     assert.fail('No Page receipt');
   };
-  await c.arm();
   mock.log.length=0;
   await c.decide('card');
   assert.equal((await result('card')).state,'locked');
@@ -732,9 +717,11 @@ test('Page approvals stay local until unlocked, then reserve cancellable slots o
   await unlock('draft');
   await c.decide('tip');
   assert.equal((await result('tip')).state,'saved');
+  assert.equal((await c.item('tip')).drafts[0].state,'saved');
   assert.equal(mock.log.at(-1).form.published,'false');
   assert.equal(mock.log.at(-1).form.unpublished_content_type,'DRAFT');
-  await unlock('instant');
+  assert.equal((await unlock('instant'))[0],400);
+  await c.meta('mode',{mode:'draft'});
   const count=mock.log.length;
   await c.decide('revoked');
   assert.equal((await result('revoked')).state,'locked');
@@ -745,7 +732,7 @@ test('opted-in scheduling survives restart and credits a published photo exactly
   let time=Date.now();
   const mock=await mockGraph(t), f=fixture(t), c=await desk(t,f,mock,{now:()=>time});
   await c.connect();
-  assert.equal((await c.meta('mode',{mode:'schedule',page:PAGE,unlock:'meta unlocked'}))[1].unlocked,true);
+  assert.equal((await c.meta('mode',{mode:'schedule',page:PAGE,enabled:true}))[1].unlocked,true);
   const queue=async id=>{
     const a=await c.decide(id);
     for(let n=0;n<120;n++) {

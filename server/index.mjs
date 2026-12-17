@@ -150,7 +150,7 @@ export function createDesk(
     dir: root ?? config.dataDir, options: config.nudge, now, compose: nudgeComposer(config, setupOptions), ...nativeHosts(config), ...nudgeOptions,
     read: async () => waiting(...await Promise.all([decisions(), needs.list()])),
   });
-  // Official Meta connector. Disconnected and dry-run until the owner connects and arms it.
+  // Official Meta connector. Disconnected and dry-run until the owner opts in for a specific Page.
   const meta = metaConnector({
     dir: root ?? config.dataDir,
     now,
@@ -443,7 +443,9 @@ export function createDesk(
           const row = db.revert(id, expected, now(),video);
           return json({ rev: row.seq, result: row });
         }
-        requireValue(method === 'POST' && action === 'decide', 'Unknown route.', 404);
+        const manual = action === 'approve-only';
+        if (manual) requireValue(video && !item.decision && item.package && input?.action === 'approve','Review the current cut first.',409);
+        requireValue(method === 'POST' && (action === 'decide' || manual), 'Unknown route.', 404);
         requireValue(input && typeof input === 'object', 'Expected input.', 400);
         const act = input.action;
         if (act === 'reject') {
@@ -482,7 +484,7 @@ export function createDesk(
           author: config.operator.label,
           at: now(),
         },video);
-        if (approval && row.seq>Number(expected) && !row.revoked && !item.decision && row.packageHash===approval.signature)
+        if (!manual && approval && row.seq>Number(expected) && !row.revoked && !item.decision && row.packageHash===approval.signature)
           outbox.start(item,row.seq);
         return json({ rev: row.seq, result: row });
       }

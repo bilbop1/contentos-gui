@@ -1,3 +1,4 @@
+import { publicDialog } from './publish.mjs';
 import { h, icon, ct } from './ui.mjs';
 
 // Connect Facebook Page drawer. It opens only from the command palette. Typed values stay in
@@ -60,15 +61,13 @@ export function metaPanel({ panel, layer, items, toast }) {
         <button type="button" class="btn" data-mg-act="verify" ${busy ? 'disabled' : ''}>${icon('shield')}${busy === 'verify' ? 'Checking…' : 'Test token'}</button>
         <button type="button" class="btn edge" data-mg-act="disconnect" ${busy ? 'disabled' : ''}>${icon('close')}Disconnect</button>
       </div>
-      <section class="mg-live">
-        <h3>${icon('lock')}Instant publishing <span class="flag ${st.live.armed ? 'fail' : 'hold'}">${st.live.armed ? 'Armed until ' + h(ct(st.live.until)) : 'Off'}</span></h3>
-        ${
-          st.live.armed
-            ? `<p class="muted">${st.unlocked ? 'Your next approvals use the selected setting.' : 'Posting from Approve is off. Save your choice to enable it.'} The Meta app has to be in Live mode or only you will see the post.</p><button type="button" class="btn" data-mg-act="disarm">Disarm now</button>`
-            : `<p class="muted">Arming lasts ${st.live.minutes} minutes and ends on restart. Type <b class="mono">${h(st.phrases.arm)}</b> to arm.</p>
-               <div class="mg-arm"><input class="mg-in" data-mg="armPhrase" type="text" autocomplete="off" spellcheck="false" placeholder="${h(st.phrases.arm)}"><button type="button" class="btn" data-mg-act="arm">Arm</button></div>`
-        }
-      </section>`;
+      <details><summary>Public posting</summary>
+        <p>Only approved posts for this Page can go public. Each post needs three confirmations.</p>
+        ${items().filter(i=>i.kind!=='video' && i.post?.platform==='facebook' && i.decision?.action==='approve' &&
+          i.package?.ready && !i.blocked && !i.drafts?.some(d=>['saved','scheduled','posted','saving','check'].includes(d.state)))
+          .map(i=>`<p>${h(i.title)} <button type="button" class="btn" data-mg-act="public" data-page="${h(i.id)}">Make Public...</button></p>`).join('') ||
+          '<p>No approved posts waiting.</p>'}
+      </details>`;
   }
   function dry() {
     const posts = items().filter((i) => i.post?.platform === 'facebook');
@@ -89,14 +88,14 @@ export function metaPanel({ panel, layer, items, toast }) {
       !st
         ? '<p class="muted">Checking the Facebook connection…</p>'
         : `<div class="mg">
-            <div class="mg-state"><i class="led ${on ? (st.live.armed ? 'hold' : 'run') : 'wait'}"></i><b>${h(st.label)}</b><span class="muted mono">${h(st.api.host)} · ${h(st.api.version)}${st.api.mock ? ' · local mock' : ''}</span></div>
-            <p class="mg-note">This is Facebook's own posting API. No browser tricks and no monthly fee. Scheduling and drafts stay enabled for this Page until you turn them off. Instant publishing also needs a 30-minute unlock.</p>
+            <div class="mg-state"><i class="led ${on ? 'run' : 'wait'}"></i><b>${h(st.label)}</b><span class="muted mono">${h(st.api.host)} · ${h(st.api.version)}${st.api.mock ? ' · local mock' : ''}</span></div>
+            <p class="mg-note">This is Facebook's own posting API. No browser tricks and no monthly fee. Scheduling and drafts stay enabled for this Page until you turn them off. Approve never posts immediately.</p>
             <label>After approval <select class="mg-in" data-mode>
-              <option value="schedule">Auto-schedule</option><option value="draft">Draft / Hold</option><option value="instant">Instant publish</option>
+              <option value="draft">Draft / Hold</option><option value="schedule">Auto-schedule</option>
             </select></label>
             <p>Auto-schedule sets a time at least 15 minutes ahead. Cancel up to a minute before it goes live. Changing this setting turns off posting.</p>
             ${on ? st.unlocked ? '<button type="button" class="btn" data-mg-act="lock">Stop sending on approval</button>' :
-              '<label>Type “meta unlocked” to save this choice for this Page<input class="mg-in" data-mg="unlock" autocomplete="off"></label><button type="button" class="btn" data-mg-act="unlock">Save and enable</button>':''}
+              `<button type="button" class="btn" data-mg-act="unlock">Enable ${st.afterApproval==='schedule'?'auto-scheduling':'drafts'} for ${h(st.page.name)}</button>`:''}
             ${on ? connected() : disconnected()}
             ${dry()}
           </div>`,
@@ -110,7 +109,7 @@ export function metaPanel({ panel, layer, items, toast }) {
       input.value = typed[input.dataset.mg] ?? '';
       input.addEventListener('input', () => (typed[input.dataset.mg] = input.value));
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') act(input.dataset.mg === 'armPhrase' ? 'arm' : input.dataset.mg==='unlock'?'unlock':'connect');
+        if (e.key === 'Enter') act('connect');
       });
     }
     root.addEventListener('click', (e) => {
@@ -121,12 +120,39 @@ export function metaPanel({ panel, layer, items, toast }) {
   const open = () => layer.querySelector('.mg') || layer.textContent.includes('Checking the Facebook connection');
   async function act(name, page) {
     if (busy) return;
+    if (name==='public') {
+      const root = layer.querySelector('.mg');
+      const request = async (action,body) => {
+        const r = await call(action,body);
+        if (!r.ok) throw Error(r.data.error || 'Check the Page before trying again.');
+        return r.data;
+      };
+      const fail = e=>toast(e.message,'fail');
+      busy = name;
+      try {
+        const pre = await request('preflight',{item:page});
+        if (!root.isConnected) return;
+        if (!pre.confirm?.challenge) throw Error(pre.live.blockers[0] || pre.checks.find(c=>!c.ok)?.note || 'Check this post again.');
+        const base = { item:page, idempotencyKey:pre.idempotencyKey };
+        publicDialog(root,{title:pre.title,account:'Facebook · '+pre.page.name+' · '+pre.page.id,challenge:pre.confirm.challenge,
+          advance:data=>request('step',{...base,...data}),fail,
+          send:async confirmToken=>{
+            try {
+              const result=await request('publish',{...base,mode:'live',confirmToken});
+              toast(result.delivered ? 'Published (Public)' : 'Check Facebook for this post.',result.delivered?'ok':'hold');
+              if (root.isConnected) draw();
+            } catch (e) {fail(e);}
+          }});
+      } catch (e) {fail(e);}
+      finally {busy=null;}
+      return;
+    }
     busy = name;
     draw();
     try {
       if(name==='unlock' || name==='lock') {
-        const r=await call('mode',{mode:st.afterApproval,page:st.page.id,unlock:name==='unlock'?(typed.unlock||''):undefined});
-        if(r.ok){st=r.data; delete typed.unlock;}else toast(r.data.error,'fail');
+        const r=await call('mode',{mode:st.afterApproval,page:st.page.id,enabled:name==='unlock'});
+        if(r.ok){st=r.data;}else toast(r.data.error,'fail');
       } else if (name==='mode') {
         const r=await call('mode',{mode:page});
         if(r.ok) st=r.data; else toast(r.data.error,'fail');
@@ -136,7 +162,7 @@ export function metaPanel({ panel, layer, items, toast }) {
           for (const k of Object.keys(typed)) delete typed[k];
           pages = null;
           st = r.data;
-          toast('Connected to ' + st.page.name + ' · dry run until armed', 'ok');
+          toast('Connected to ' + st.page.name + ' · review the approval settings', 'ok');
         } else {
           pages = r.data.pages ?? null;
           toast(r.data.error ?? 'Could not connect', pages ? 'hold' : 'fail');
@@ -155,13 +181,6 @@ export function metaPanel({ panel, layer, items, toast }) {
           health = null;
           toast('Disconnected · saved login erased', 'ok');
         }
-      } else if (name === 'arm' || name === 'disarm') {
-        const r = await call('arm', name === 'arm' ? { armed: true, confirmPhrase: (typed.armPhrase ?? '').trim() } : { armed: false });
-        if (r.ok) {
-          st = r.data;
-          delete typed.armPhrase; delete typed.unlock;
-          toast(st.live.armed ? 'Live publishing armed until ' + ct(st.live.until) : 'Live publishing off', st.live.armed ? 'hold' : 'ok');
-        } else toast(r.data.error ?? 'Not armed', 'fail');
       } else if (name === 'dry') {
         runs = [];
         for (const i of items().filter((x) => x.post?.platform === 'facebook').slice(0, 24)) {

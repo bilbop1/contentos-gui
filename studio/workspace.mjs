@@ -128,6 +128,10 @@ export function tabs(s, root, pause, toast, publish) {
   };
   function set(name) {
     if (!['watch','edit','voice','publish'].includes(name)) name = 'edit';
+    if (name !== 'publish') {
+      post.currentRequest = null;
+      post.querySelector('dialog')?.remove();
+    }
     s.tab = name;
     root.dataset.roomMode = name;
     overlay.hidden = true;

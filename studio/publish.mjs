@@ -3,7 +3,7 @@ import { h, api, icon, ct } from './ui.mjs';
 import { scopeUrl } from './channels.mjs';
 
 const names = { youtube:'YouTube', facebook:'Facebook Page', tiktok:'TikTok' };
-const modes = { youtube:'Private video', facebook:'Unpublished draft', tiktok:'Creator inbox' };
+const modes = { youtube:'Unlisted or Private', facebook:'Unpublished draft', tiktok:'Creator inbox' };
 const post = (path,data) => api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
 const local = () => window.location.hostname === '127.0.0.1';
 const locked = '<p class="muted">Instagram and X uploads are off.</p>';
@@ -70,119 +70,235 @@ export async function accounts(root, scope) {
   } catch { root.insertAdjacentHTML('beforeend','<p>Couldn’t read the connected accounts.</p>'); }
 }
 
-export async function publishPanel(root, item, s, thumb) {
-  if (!item) {root.textContent = 'Add this clip to a channel before uploading.';return;}
+// The dialog belongs to the current cut. Removing the panel or dismissing the
+// dialog discards the chain, even if a step response is still in flight.
+export function publicDialog(root, {title, account, challenge, advance, send, fail}) {
+  const dialog = root.ownerDocument.createElement('dialog');
+  dialog.className = 'public-confirm';
+  dialog.setAttribute('aria-label','Publish Public');
+  dialog.innerHTML = `<strong>PUBLIC — EVERYONE CAN SEE THIS</strong>
+    <h2>${h(title)}</h2><p>${h(account)}</p>
+    <button type="button" class="btn" autofocus>Cancel</button>
+    <button type="button" class="btn" data-step>Confirm 1 of 3</button>`;
+  root.append(dialog);
+  const cancel = dialog.querySelector('[autofocus]'), next = dialog.querySelector('[data-step]');
+  const dismiss = () => {
+    if (dialog.open) dialog.close?.();
+    dialog.remove();
+  };
+  cancel.onclick = dismiss;
+  dialog.oncancel = dialog.onclose = dismiss;
+  dialog.onclick = e => { if (e.target === dialog) dismiss(); };
+  let step = 0;
+  next.onclick = async e => {
+    if (!dialog.isConnected || next.disabled || e.detail > 1) return;
+    next.disabled = true;
+    cancel.focus();
+    try {
+      const grant = await advance({step:++step,challenge});
+      if (!dialog.isConnected || !dialog.open) return;
+      if (step === 3) {
+        if (!grant.confirmToken) throw Error('Start the confirmation again.');
+        dismiss();
+        return await send(grant.confirmToken);
+      }
+      challenge = grant.challenge;
+      next.textContent = step === 1 ? 'Confirm 2 of 3' : 'Final confirm 3 of 3 · Publish Public';
+      next.disabled = false;
+    } catch (err) {
+      if (dialog.isConnected) { dismiss(); fail(err); }
+    }
+  };
+  dialog.showModal();
+  cancel.focus();
+}
+
+const day = new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',year:'numeric'});
+const when = at => day.format(at) + ' · ' + ct(at);
+const pill = (message,tone='quiet',detail='') =>
+  `<div class="upload-state" data-tone="${tone}"><strong>${h(message)}</strong>${detail}</div>`;
+const draftName = (platform, privacy) => platform === 'youtube' ?
+  (privacy === 'unlisted' ? 'Unlisted' : 'Private') : platform === 'facebook' ? 'Unpublished' : 'Creator inbox';
+
+function receipt(row) {
+  const live = row.mode === 'live', name = draftName(row.platform,row.mode);
+  const details = `<small>${h(names[row.platform])} · ${h(when(row.at))}</small>`;
+  if (row.state === 'failed') return pill('Upload stopped','warn',details);
+  if (['starting','publishing'].includes(row.state))
+    return pill(live ? 'Publishing (Public)…' : 'Uploading draft ('+name+')…',live?'warn':'active',details);
+  if (!['accepted','thumbnail_pending'].includes(row.state)) return pill('Upload unconfirmed. Check the platform before retrying.','warn',details);
+  const link = row.platform === 'youtube' && /^[\w-]+$/.test(row.receipt || '') ?
+    `<a href="https://studio.youtube.com/video/${row.receipt}/edit" target="_blank" rel="noopener">Open in YouTube Studio</a>` : '';
+  return pill(live ? 'Published (Public)' : 'Draft saved ('+name+')',live?'warn':'ok',details+link+
+    (row.state === 'thumbnail_pending' ? '<small>Add the thumbnail in Studio.</small>' : ''));
+}
+
+function statusFor(item, rows) {
+  const scheduled = item.drafts?.find(d=>d.state==='scheduled');
+  const schedule = scheduled ? pill('Scheduled','active','<small>'+when(scheduled.slot)+'</small>'+
+    (scheduled.slot>Date.now()+60000 ? '<button class="btn" data-cancel>Cancel schedule</button>' : '<small>Check Facebook for the current status.</small>')) : '';
+  const pending = (item.drafts || []).filter(d=>!rows.some(r=>r.platform===d.platform) &&
+    ['saving','saved','thumbnail','check','posted','failed'].includes(d.state)).map(d=>pill(d.label)).join('');
+  return schedule + rows.map(receipt).join('') + pending ||
+    (item.cut?.state==='posted' ? pill('Marked as posted. Check the platform for visibility.','warn') :
+      pill('Not uploaded yet — 0 drafts or posts sent for this cut'));
+}
+
+export async function publishPanel(root, item, s) {
   const request = root.currentRequest = Symbol();
-  if (item.cut?.blocked && item.cut.state !== 'cooking') {
-    root.oninput = null;
-    root.innerHTML = `<div class="cut-alert" data-cut="${item.cut.state}">${stamp(item)}
-      <h2>Waiting for a fix</h2><p>${h(item.cut.reason)}</p>
-      <p>${h(item.blocked)}</p>
-      <button class="btn" data-check disabled>Upload blocked</button></div>${historyOf(item)}`;
-    return;
-  }
-  if (!root.draft || root.draft.hash !== item.hash || root.draft.id !== item.id || root.draft.signature !== item.package?.signature) root.draft = { hash:item.hash, id:item.id, signature:item.package?.signature };
-  const saved = root.draft;
-  const packet = item.post?.title && ['youtube','shorts'].includes(item.post.platform) ? item.post : null;
-  const original = item.master ? (item.master.width === 3840 ? '4K original' : 'Upload original') : 'Original cut';
-  const clip = s.exportChoice;
   root.oninput = null;
-  root.innerHTML = '<p>Checking accounts…</p>';
+  if (!item) {root.textContent = 'Add this clip to a channel before uploading.';return;}
   const q = css => root.querySelector(css);
+  const accountUrl = scopeUrl(item.vertical)+'#/channels';
+  const missing = [...new Set([item.cut?.blocked && item.cut.reason,item.blocked,...(item.package?.missing || [])].filter(Boolean))];
+  const blocked = item.cut?.blocked || missing.length || !item.package?.ready || item.cut?.state==='posted';
+  const reason = missing.length ? '<strong>Not ready to upload yet</strong><ul>'+missing.map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>' :
+    blocked && item.cut?.state!=='posted' ? '<p>Finish the upload details first.</p>' : '';
+  root.innerHTML = `<div data-status role="status">Checking upload history…</div>
+    <div data-info>${stamp(item)}${reason}${historyOf(item)}</div>
+    ${item.cut?.blocked && item.cut.state!=='cooking' ? '<button class="btn" data-check disabled>Post draft (Unlisted)</button>':''}`;
+  const current = () => root.currentRequest === request && root.isConnected;
   try {
     const c = (await api('oauth/status')).channels.find(x=>x.id === item.vertical);
-    if (root.currentRequest !== request) return;
+    if (!current()) return;
     if (!c) throw Error();
-    root.innerHTML = `<small>Upload to</small><h2>${h(c.label)}</h2>
-      ${item.package?.missing?.length ? '<strong>'+h(item.status.label)+'</strong><ul>'+item.package.missing.map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>' : ''}
-      ${(item.drafts||[]).map(d=>'<p>'+h(d.label)+'</p>').join('')}
-      <label>Destination<select name="platform">${c.platforms.map(p=> `<option value="${p.platform}">${names[p.platform]} · ${modes[p.platform]}</option>`).join('')}</select></label>
-      <div data-target></div><a href="${scopeUrl(item.vertical)}#/channels">Manage accounts ${icon('right')}</a>
-      <label>File<select name="video"><option value="">${original}</option>${s.view.exports.map(x=>`<option ${s.exportChoice === x.name ? 'selected' : ''}>${h(x.name)}</option>`).join('')}</select></label>
-      <a data-preview target="_blank" rel="noopener">Review this file ${icon('right')}</a>
-      <div data-fields><label>Title<input maxlength="100" name="title" value="${h(packet?.title || item.title)}"></label>
-      <label>Description<textarea name="caption" rows="2" maxlength="5000">${h(packet?.copy || '')}</textarea></label>
-      ${packet?.comment ? `<details><summary>Pinned comment</summary><p>${h(packet.comment)}</p></details>` : ''}</div>
-      <label data-thumb><input type="checkbox"> Use the selected thumbnail</label>
-      ${packet?.thumbnail?.url ? `<img class="pack-thumb" alt="Upload thumbnail" src="${h(packet.thumbnail.url)}">` : ''}
-      ${packet?.tags?.length ? `<p>${h(packet.tags.join(', '))}</p>` : ''}
-      <small>Finish end screens and cards in Studio. For Shorts, choose the cover in the YouTube app.</small>
-      <p data-readiness></p>
-      <details data-live><summary>Public posting</summary><label>Type ARM ${h(c.label)}<input name="arm" autocomplete="off"></label>
-        <button class="btn" data-arm>Enable for 30 minutes</button><label><input type="checkbox" name="live"> Make this upload public</label></details>
-      <button class="btn primary" data-check>Check before uploading</button>
-      <div data-result role="status"></div>${locked}`;
-    const field = n => q('[name=' + n + ']');
-    for (const key of ['title','caption','platform','video']) {
-      if (saved[key] == null || (key === 'video' && clip !== saved.choice)) continue;
-      const el = field(key);
-      if (el.tagName === 'SELECT' && !Array.from(el.options).some(o=>o.value===saved[key])) continue;
-      el.value = saved[key];
-    }
-    if (item.package) {
-      field('title').readOnly=field('caption').readOnly=true;
-      field('video').value='';
-      field('video').disabled=true;
-    }
-    saved.choice = clip;
-    saved.video = field('video').value;
-    const current = () => c.platforms.find(p=>p.platform === field('platform').value);
-    const target = () => ({ channel:c.id,platform:current().platform,account:current().account });
-    const result = q('[data-result]');
-    let serial = 0;
-    function reset() {
-      serial++;
-      const p = current(), clip = s.view.exports.find(x=>x.name === field('video').value);
-      q('[data-preview]').href = clip?.url || item.master?.stream || item.stream;
-      q('[data-target]').textContent = label(p) + (p.connected ? ' · ' + p.account : '');
-      q('[data-thumb]').hidden = !!item.package || !thumb || p.platform !== 'youtube';
-      q('[data-fields]').hidden = p.platform === 'tiktok';
-      q('[data-live]').hidden = p.platform === 'tiktok' || !local();
-      q('[data-arm]').disabled = !p.connected;
-      field('live').disabled = !p.connected || !(p.armedUntil > Date.now()) || p.platform === 'tiktok';
-      if (field('live').disabled) field('live').checked = false;
-      q('[data-readiness]').textContent = !local() ? 'Upload from the host computer.' : item.blocked ||
-        (item.decision?.action !== 'approve' ? 'Mark the cut ready in Watch & decide first.' : 'The source cut is marked ready.');
-      q('[data-check]').disabled = !local() || !!item.blocked;
-      result.replaceChildren();
-    }
-    root.oninput = e => {
-      if (['title','caption','platform','video'].includes(e.target.name)) saved[e.target.name] = e.target.value;
-      if (!result.contains(e.target)) reset();
-    };
-    field('platform').onchange = () => {field('live').checked = false; reset();};
-    reset();
-    q('[data-arm]').onclick = async () => {
-      const p = current();
-      try { const r = await post('publish/arm',{...target(),phrase:field('arm').value}); p.armedUntil = r.armedUntil; reset(); result.textContent = 'Public upload is available. Choose it explicitly.'; }
-      catch(e) {result.textContent = e.message;}
-    };
-    q('[data-check]').onclick = async () => {
-      const version = ++serial;
-      const payload = { ...target(),hash:item.hash,item:item.id,title:field('title').value,caption:field('caption').value,
-        masterHash:field('video').value ? undefined : item.master?.hash,
-        exportName:field('video').value, mode:field('live').checked ? 'live' : 'draft',
-        thumbnail:!q('[data-thumb]').hidden && q('[data-thumb] input').checked ? thumb.hash : null };
-      result.textContent = 'Checking the file…';
+    const rows = c.uploads.filter(r=>r.media === (item.master?.hash ?? item.hash));
+    const banner = q('[data-status]');
+    const render = () => { banner.innerHTML = statusFor(item,rows); };
+    render();
+    banner.onclick = async e => {
+      if (!e.target.matches('[data-cancel]')) return;
+      e.target.disabled = true;
       try {
-        const r = await post('publish/check',payload);
-        if (version !== serial || root.currentRequest !== request) return;
-        result.innerHTML = `<strong>${h(r.visibility)} · ${h(r.account || r.channel)}</strong><small>File ${h(r.digest.slice(0,12))}</small>
-          ${r.reason ? `<p>${h(r.reason)}</p>` : `<label><input type="checkbox" name="consent"> I reviewed this file and approve sending it to ${h(r.account)}.</label>
-          ${r.mode === 'live' ? `<label>Type PUBLISH ${h(c.label)}<input name="phrase" autocomplete="off"></label>` : ''}
-          <button class="btn primary" data-confirm>${r.mode === 'live' ? 'Post publicly' : 'Send ' + modes[r.platform].toLowerCase()}</button>`}`;
-        result.scrollIntoView?.({block:'nearest'});
-        if (r.reason) return;
-        q('[data-confirm]').onclick = async () => {
-          if (!field('consent').checked) return field('consent').focus();
-          const phrase = field('phrase')?.value;
-          result.textContent = 'Uploading…';
-          try {
-            const saved = await post('publish/confirm',{...payload,consent:true,confirmToken:r.confirmToken,phrase});
-            if (version === serial) result.textContent = saved.thumbnailPending ? 'Video accepted. Add the thumbnail on YouTube.' : 'Accepted by ' + names[r.platform] + ' · ' + saved.id;
-          } catch(e) { if (version === serial) result.textContent = e.message; }
-        };
-      } catch(e) { if (version === serial) result.textContent = e.message; }
+        await post('drafts/cancel',{item:item.id,seq:item.decision.seq});
+        banner.textContent = 'Schedule cancelled';
+        await s.syncCuts?.();
+      } catch(err) { banner.textContent = err.message; }
     };
-  } catch { if (root.currentRequest === request) root.textContent = 'Couldn’t check the account. Nothing sent.'; }
+    const packet = item.post || {};
+    const saved = root.draft?.signature === item.package?.signature && root.draft?.hash === item.hash &&
+      root.draft?.id === item.id ? root.draft : (root.draft={signature:item.package?.signature,hash:item.hash,id:item.id});
+    const approved = item.decision?.action === 'approve';
+    const canApprove = local() && !blocked && !item.decision && !!item.cut;
+    q('[data-check]')?.remove();
+    q('[data-info]').insertAdjacentHTML('beforebegin',`<h2>${h(c.label)}</h2>
+      <label>Destination<select name="platform">${c.platforms.map(p=>`<option value="${h(p.platform)}">${names[p.platform]}</option>`).join('')}</select></label>
+      <div data-target></div><a class="btn" data-accounts href="${h(accountUrl)}">Connect in Accounts ${icon('right')}</a>
+      <div data-privacy><label>Draft visibility<select name="privacy"><option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
+      <small>Unlisted: only people with the link can see it. Private: only you can see it. Neither goes public.</small></div>`);
+    root.insertAdjacentHTML('beforeend',`
+      <div data-readiness></div>
+      ${canApprove ? '<button class="btn" data-approve>Approve this cut without sending</button>' : ''}
+      <button class="btn primary" data-check disabled>Post draft (Unlisted)</button>
+      <div data-result role="status"></div>
+      <details data-public hidden><summary>Public posting</summary>
+        <p>Everyone will be able to see this upload. Requires three confirmations.</p>
+        <button class="btn" data-live>Make Public...</button>
+      </details>
+      <a data-preview href="${h(item.master?.stream || item.stream)}" target="_blank" rel="noopener">Review this file ${icon('right')}</a>
+      <div data-fields><label>Title<input ${item.package ? 'readonly' : ''} maxlength="100" name="title" value="${h(saved.title ?? (packet.title || item.title))}"></label>
+      <label>Description<textarea ${item.package ? 'readonly' : ''} maxlength="5000" name="caption" rows="2">${h(saved.caption ?? packet.copy)}</textarea></label>
+      ${packet.comment ? `<details><summary>Pinned comment</summary><p>${h(packet.comment)}</p></details>` : ''}</div>
+      ${packet.thumbnail?.url ? `<img class="pack-thumb" alt="Upload thumbnail" src="${h(packet.thumbnail.url)}">` : ''}
+      ${packet.tags?.length ? `<p>${h(packet.tags.join(', '))}</p>` : ''}${locked}`);
+    root.oninput = e => {
+      if (['title','caption'].includes(e.target.name)) saved[e.target.name] = e.target.value;
+    };
+    const platform = q('[name=platform]'), privacy = q('[name=privacy]');
+    if (saved.platform) platform.value = saved.platform;
+    privacy.value = saved.privacy || 'unlisted';
+    const target = () => c.platforms.find(p=>p.platform===platform.value);
+    const draft = q('[data-check]'), danger = q('[data-live]'), result = q('[data-result]');
+    let busy = false;
+    function reset() {
+      const p = target();
+      const prior = item.drafts?.some(d=>d.platform===p.platform && ['saving','saved','thumbnail','check','posted'].includes(d.state)) ||
+        rows.some(r=>r.platform===p.platform && r.state!=='failed');
+      const unavailable = blocked || !approved || !p.connected || !local() || prior || busy;
+      platform.disabled = privacy.disabled = busy;
+      draft.disabled = danger.disabled = !!unavailable;
+      draft.textContent = 'Post draft ('+draftName(p.platform,privacy.value)+')';
+      q('[data-privacy]').hidden = p.platform !== 'youtube';
+      q('[data-fields]').hidden = p.platform === 'tiktok';
+      q('[data-public]').hidden = !!unavailable || p.platform === 'tiktok';
+      q('[data-public]').open = false;
+      q('[data-accounts]').hidden = p.connected;
+      if (canApprove) q('[data-approve]').hidden = !p.connected || prior;
+      q('[data-target]').textContent = label(p) + (p.connected ? ' · '+p.account : '');
+      q('[data-readiness]').textContent = !local() ? 'Upload from the host computer.' :
+        !p.connected ? 'Connect the account to upload here.' :
+        prior ? 'This file already has an upload record for this destination.' :
+        blocked ? '' : !approved ? (canApprove ? 'Review the file and approve it here before choosing how to send it.' : 'Check the decision in Watch & decide first.') : '';
+      saved.platform = platform.value;
+      saved.privacy = privacy.value;
+    }
+    platform.onchange = privacy.onchange = () => {
+      q('dialog')?.remove();
+      result.textContent='';
+      reset();
+    };
+    reset();
+    if (canApprove) q('[data-approve]').onclick = async e => {
+      e.target.disabled = true;
+      try {
+        await api('inbox/'+encodeURIComponent(item.id)+'/approve-only',{method:'POST',
+          headers:{'Content-Type':'application/json','If-Match':String(item.rev ?? 0)},
+          body:JSON.stringify({action:'approve',hash:item.hash,packageHash:item.package.signature})});
+        await s.syncCuts();
+      } catch(err) {result.textContent=err.message; e.target.disabled=false;}
+    };
+    async function upload(live) {
+      if (busy || !current() || (live ? danger : draft).disabled) return;
+      const p = target();
+      const payload = {channel:c.id,platform:p.platform,account:p.account,item:item.id,hash:item.hash,masterHash:item.master?.hash,
+        title:q('[name=title]').value,caption:q('[name=caption]').value,mode:live?'live':'draft',
+        draftPrivacy:!live && p.platform==='youtube' ? privacy.value : undefined};
+      const progress = live ? 'Publishing (Public)…' : 'Uploading draft ('+draftName(p.platform,privacy.value)+')…';
+      busy = true;
+      reset();
+      result.textContent='Checking this file…';
+      const fail = err => { if (current()) {busy=false;reset();result.textContent=err.message;} };
+      async function send(confirmToken) {
+        if (!current()) return;
+        if (!confirmToken) return fail(Error('Check this upload again.'));
+        busy=true;
+        reset();
+        result.textContent='';
+        banner.innerHTML=pill(progress,live?'warn':'active');
+        try {
+          const out = await post('publish/confirm',{...payload,consent:true,confirmToken});
+          if (!current()) return;
+          rows.unshift({platform:p.platform,state:out.state,at:out.at,receipt:out.id,mode:live?'live':payload.draftPrivacy || 'draft'});
+          render();
+          busy=false;
+          reset();
+        } catch(err) {
+          if (!current()) return;
+          try {
+            const updated=(await api('oauth/status')).channels.find(x=>x.id===c.id);
+            if (!current()) return;
+            rows.splice(0,rows.length,...updated.uploads.filter(r=>r.media===(item.master?.hash ?? item.hash)));
+            if (rows.some(r=>r.platform===p.platform) || err.status<500) render();
+            else banner.innerHTML=pill('Upload unconfirmed. Check the platform before retrying.','warn');
+          } catch { banner.innerHTML=pill('Upload unconfirmed. Check the platform before retrying.','warn'); }
+          fail(err);
+        }
+      }
+      try {
+        const checked = await post('publish/check',payload);
+        if (!current()) return;
+        if (checked.reason) throw Error(checked.reason);
+        if (!live) return await send(checked.confirmToken);
+        result.textContent='';
+        busy=false;
+        reset();
+        publicDialog(root,{title:checked.title,account:[checked.channel,names[p.platform],checked.account,p.account].join(' · '),
+          challenge:checked.challenge,advance:data=>post('publish/step',{...payload,...data}),send,fail});
+      } catch(err) { fail(err); }
+    }
+    draft.onclick=()=>upload(false);
+    danger.onclick=()=>upload(true);
+  } catch {
+    if (current()) root.innerHTML = `<p>Couldn’t check uploads. Nothing sent from this screen.</p><a class="btn" href="${h(accountUrl)}">Open Accounts</a>`;
+  }
 }

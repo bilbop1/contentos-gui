@@ -125,33 +125,45 @@ test('atomic single-use state, TTL, identity collisions, response trap and token
   }
 });
 
-test('no network without exact approval, arm, consent, unexpired matching check and typed phrase',async t=>{
+async function publicGrant(s, input) {
+  let grant = await s.send('publish/check',input);
+  for (const step of [1,2,3]) {
+    assert.equal(grant.confirmToken,undefined);
+    grant = await s.send('publish/step',{...input,step,challenge:grant.challenge});
+  }
+  assert.ok(grant.confirmToken);
+  return grant.confirmToken;
+}
+
+test('public steps cannot be skipped, replayed, expired, swapped or carried to another cut',async t=>{
   const s=setup(t), base=await s.connect('youtube');
   const live={...base,mode:'live',consent:true};
   const check=input=>s.send('publish/check',input), confirm=input=>s.send('publish/confirm',input);
-  await assert.rejects(check({...base,visibility:'public'}));
-  await assert.rejects(check(live));
-  for(const platform of ['instagram','x']) await assert.rejects(check({...base,platform}));
-  await assert.rejects(confirm(base));
-  await s.send('publish/arm',{...base,phrase:'ARM River TV'});
-  let grant=await check(live);
-  await assert.rejects(confirm({...live,confirmToken:grant.confirmToken,phrase:'PUBLISH Other'}));
-  const send=input=>confirm({...live,confirmToken:grant.confirmToken,phrase:'PUBLISH River TV',...input});
-  await assert.rejects(send());
-  grant=await check(live);
-  await assert.rejects(send({title:'A different title'}));
-  grant=await check(live);
-  s.now+=120001;
-  await assert.rejects(send());
-  grant=await check(live);
-  s.event.revoked=1;
-  await assert.rejects(send());
-  s.event.revoked=null;
-  grant=await check(live);
+  const step=(challenge,step,extra)=>s.send('publish/step',{...live,challenge,step,...extra});
+  for(const bad of [{visibility:'public'},{draftPrivacy:'public'},{privacyStatus:'public'},{mode:'public'}])
+    await assert.rejects(check({...base,...bad}));
+  for(const platform of ['instagram','x','tiktok']) await assert.rejects(check({...live,platform}));
+  await assert.rejects(s.send('publish/arm',base),{status:404});
+  await assert.rejects(confirm(live),{status:409});
+  await assert.rejects(step((await check(live)).challenge,3),{status:409});
+  const first=(await check(live)).challenge;
+  const second=(await step(first,1)).challenge;
+  await assert.rejects(step(first,1),{status:409});
+  await assert.rejects(confirm({...live,confirmToken:second}),{status:409});
+  await assert.rejects(step((await check(live)).challenge,1,{hash:hash('replacement')}),{status:409});
+  const changed=(await step((await check(live)).challenge,1)).challenge;
   fs.appendFileSync(s.file,'changed');
-  await assert.rejects(send(),e=>e.status===412);
-  s.now+=1800000;
-  await assert.rejects(check(live));
+  await assert.rejects(step(changed,2),{status:412});
+  fs.writeFileSync(s.file,'a local movie test');
+  const draft=await check({...base,draftPrivacy:'unlisted'});
+  await assert.rejects(confirm({...live,confirmToken:draft.confirmToken}),{status:409});
+  await assert.rejects(confirm({...live,confirmToken:await publicGrant(s,live),title:'Other'}));
+  const expired=await publicGrant(s,live);
+  s.now+=120001;
+  await assert.rejects(confirm({...live,confirmToken:expired}),{status:409});
+  const revoked=await publicGrant(s,live);
+  s.event.revoked=1;
+  await assert.rejects(confirm({...live,confirmToken:revoked}),{status:409});
   assert.equal(s.calls.length,0);
 });
 
@@ -201,12 +213,14 @@ test('changing a pinned Page on restart blocks the old identity before network a
   await assert.rejects(s.send('oauth/facebook/test',base));
   assert.equal(s.calls.length,0);
 });
-test('only the explicitly armed and signed public request reaches the mock receiver',async t=>{
+test('only three public confirmations reach the mock receiver once',async t=>{
   const s=setup(t), base=await s.connect('youtube');
   const live={...base,mode:'live',consent:true};
-  await s.send('publish/arm',{...base,phrase:'ARM River TV'});
-  const { confirmToken }=await s.send('publish/check',live);
-  assert.equal((await s.send('publish/confirm',{...live,confirmToken,phrase:'PUBLISH River TV'})).state,'accepted');
+  const confirmToken=await publicGrant(s,live);
+  const send=()=>s.send('publish/confirm',{...live,confirmToken});
+  assert.equal((await send()).state,'accepted');
+  await assert.rejects(send(),{status:409});
+  assert.equal(s.calls.filter(c=>c.args.method==='PUT').length,1);
   assert.equal(s.item.posted,true);
   assert.equal(JSON.parse(s.calls[1].args.body).status.privacyStatus,'public');
 });
@@ -280,4 +294,149 @@ test('a missing package or voice take is not reported as a rejected cut',async t
   s.item.needsVoice=true;
   await assert.rejects(s.send('publish/check',request),{status:409,message:'Record the final voice track first.'});
   assert.equal(s.calls.length,before);
+});
+
+async function panel(t,s) {
+  const { JSDOM } = require('jsdom');
+  const { publishPanel } = require('../studio/publish.mjs');
+  const win = new JSDOM('<main></main>',{url:origin+'/edit?tab=publish'}).window;
+  win.HTMLDialogElement.prototype.showModal = function() { this.open=true; };
+  const root=win.document.querySelector('main');
+  const old={window:global.window,fetch:global.fetch};
+  const steps=[];
+  Object.assign(global,{window:win,fetch:async(path,opts)=>{
+    if (path==='/api/oauth/status') return Response.json({channels:[await s.status()]});
+    const input=JSON.parse(opts.body);
+    if (path.endsWith('/step')) steps.push(input.step);
+    return Response.json(await s.send(path.slice(5),input));
+  }});
+  t.after(()=>{Object.assign(global,old);win.close();});
+  s.item.decision.action='approve';
+  const open=()=>publishPanel(root,s.item,{});
+  await open();
+  const q=css=>root.querySelector(css);
+  async function wait(fn) {
+    for (let j=0;j<500;j++) {
+      if (fn()) return;
+      await new Promise(r=>setTimeout(r,10));
+    }
+    assert.fail(root.textContent);
+  }
+  return {root,q,open,wait,steps};
+}
+
+for (const privacy of ['Unlisted','Private']) test('one click saves the exact '+privacy+' YouTube draft',async t=>{
+  const s=setup(t);
+  await s.connect('youtube');
+  const {root,q,open,wait}=await panel(t,s);
+  assert.equal(q('[data-status]').textContent,'Not uploaded yet — 0 drafts or posts sent for this cut');
+  assert.doesNotMatch(root.textContent,/\bARM\b|Type PUBLISH/);
+  assert.equal(q('[name=privacy]').value,'unlisted');
+  if (privacy==='Private') {
+    q('[name=privacy]').value='private';
+    q('[name=privacy]').onchange();
+  }
+  assert.equal(q('[data-check]').textContent,'Post draft ('+privacy+')');
+  q('[data-check]').click();
+  q('[data-check]').click();
+  const saved=()=>q('[data-status]').textContent.includes('Draft saved ('+privacy+')');
+  await wait(saved);
+  assert.deepEqual(s.calls.filter(c=>c.url.includes('/videos?')).map(c=>JSON.parse(c.args.body).status.privacyStatus),[privacy.toLowerCase()]);
+  assert.equal(s.calls.filter(c=>c.args.method==='PUT').length,1);
+  await open();
+  assert.ok(saved());
+  assert.equal(q('[data-status] a').href,'https://studio.youtube.com/video/film/edit');
+  assert.ok(q('[data-check]').disabled);
+});
+
+test('public dialog starts on Cancel, resets on dismissal and sends only after click three',async t=>{
+  const s=setup(t);
+  await s.connect('youtube');
+  const {root,q,wait,steps,open}=await panel(t,s);
+  const show=async()=>{
+    q('[data-public]').open=true;
+    q('[data-live]').click();
+    await wait(()=>q('dialog'));
+    assert.match(q('dialog').textContent,/PUBLIC — EVERYONE CAN SEE THIS[\s\S]*River[\s\S]*River TV/);
+    assert.equal(root.ownerDocument.activeElement.textContent,'Cancel');
+    assert.equal(q('[data-step]').textContent,'Confirm 1 of 3');
+  };
+  const click=async()=>{q('[data-step]').click();await wait(()=>q('[data-step]')?.disabled===false);};
+  await show();
+  await click();
+  q('[autofocus]').click();
+  assert.equal(q('dialog'),null);
+  await show();
+  await click();
+  s.item.cut={state:'rejected',blocked:true,reason:'Fix the opening'};
+  s.item.status={label:'Sent back'};
+  await open();
+  assert.equal(q('dialog'),null);
+  assert.ok(q('[data-check]').disabled);
+  assert.match(root.textContent,/Fix the opening/);
+  delete s.item.cut;
+  await open();
+  await show();
+  await click();
+  await click();
+  assert.equal(q('[data-step]').textContent,'Final confirm 3 of 3 · Publish Public');
+  assert.equal(s.calls.length,0);
+  q('[data-step]').click();
+  await wait(()=>q('[data-status]').textContent.includes('Published (Public)'));
+  assert.deepEqual(steps,[1,1,1,2,3]);
+  assert.equal(JSON.parse(s.calls[1].args.body).status.privacyStatus,'public');
+});
+
+test('unconnected or unfinished cuts explain the disabled action without sending',async t=>{
+  const s=setup(t);
+  s.item.package.ready=false;
+  s.item.package.missing=['Final voice','Full-video comparison'];
+  const {root,q}=await panel(t,s);
+  assert.ok(q('[data-check]').disabled);
+  assert.match(root.textContent,/Final voice.*Full-video comparison/);
+  assert.equal(q('[data-accounts]').getAttribute('href'),'/?channel=a#/channels');
+  assert.equal(s.calls.length,0);
+});
+
+test('unconfirmed uploads never read as unsent or allow a second attempt',async t=>{
+  const s=setup(t);
+  await s.connect('youtube');
+  s.fail=true;
+  const {q,wait,open}=await panel(t,s);
+  q('[data-check]').click();
+  await wait(()=>q('[data-result]').textContent.includes('Check the platform'));
+  await open();
+  assert.match(q('[data-status]').textContent,/Upload unconfirmed/);
+  assert.equal(q('[data-check]').disabled,true);
+  assert.equal(q('[data-public]').hidden,true);
+  assert.equal(s.calls.filter(c=>c.args.method==='PUT').length,1);
+});
+
+test('a schedule shows the Central date, time and cancellation action',async t=>{
+  const s=setup(t);
+  s.item.drafts=[{platform:'page',state:'scheduled',slot:Date.now()+900000}];
+  const {q}=await panel(t,s);
+  assert.match(q('[data-status]').textContent,/Scheduled.*\d+:\d\d [AP]M CT/);
+  assert.equal(q('[data-cancel]').textContent,'Cancel schedule');
+});
+
+test('cancelling while the last public confirmation is pending prevents the send',async t=>{
+  const { JSDOM }=require('jsdom');
+  const { publicDialog }=require('../studio/publish.mjs');
+  const win=new JSDOM('<main></main>').window;
+  t.after(()=>win.close());
+  win.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  const root=win.document.querySelector('main');
+  const final=Promise.withResolvers();
+  let sent=0;
+  publicDialog(root,{title:'River',account:'River TV',challenge:nonce(),
+    advance:async({step})=>step===3?final.promise:{challenge:nonce()},send:()=>sent++,fail:assert.fail});
+  const click=()=>root.querySelector('[data-step]').onclick({detail:1});
+  await click();
+  await click();
+  const pending=click();
+  root.querySelector('[autofocus]').click();
+  final.resolve({confirmToken:nonce()});
+  await pending;
+  assert.equal(sent,0);
 });

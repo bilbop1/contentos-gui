@@ -768,6 +768,13 @@ test('every required field gates approval, drafts, and counts for the exact cut'
   callback.searchParams.set('state',query.get('state'));callback.searchParams.set('code',nonce());
   assert.equal((await fetch(callback,{redirect:'manual'})).status,303);
   calls.length=0;
+  const manual=path.replace('decide','approve-only');
+  const ready=await get();
+  const only=await c.send(manual,{...approve,key:'manual-approval'},ready.rev);
+  assert.equal((await get()).decision.action,'approve');
+  assert.equal(queued(),0);
+  assert.equal(calls.length,0);
+  await c.send(path.replace('decide','decision'),undefined,only.rev,'DELETE');
   const win=new (require('jsdom').JSDOM)(await (await fetch(c.url)).text(),{url:c.url,pretendToBeVisual:true}).window;
   const original={window:global.window,document:global.document,fetch:global.fetch};
   const native=global.fetch;
@@ -813,7 +820,7 @@ test('every required field gates approval, drafts, and counts for the exact cut'
     assert.ok(calls.find(c=>c.url.includes('thumbnails/set')).args.body.equals(png));
     await c.send('drafts/retry',{item:item.id,seq:item2.decision.seq,packageHash:item.package.signature},0,'POST',409);
     assert.equal(calls.filter(c=>c.args.method==='PUT').length,1);
-    await c.send('publish/check',{...params,mode:'live'},0,'POST',403);
+    await c.send('publish/confirm',{...params,account:'river',mode:'live',consent:true},0,'POST',409);
     write({...pack,cutVerdict:deposit({...cut,verifier:'other-verifier'}),
       packagingVerdict:deposit({...packaging,verifier:'new-review'})});
     assert.equal((await get()).decision,null);

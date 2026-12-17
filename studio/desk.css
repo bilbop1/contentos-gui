@@ -1584,7 +1584,6 @@ h1.ghost-line {
   font-size: 12px;
 }
 .mg-note,
-.mg-live p,
 .mg-steps {
   color: var(--tx2);
   line-height: 1.55;
@@ -1639,8 +1638,7 @@ h1.ghost-line {
   justify-self: start;
 }
 .mg-pages,
-.mg-actions,
-.mg-arm {
+.mg-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1648,10 +1646,6 @@ h1.ghost-line {
 }
 .mg-pages p {
   width: 100%;
-}
-.mg-arm .mg-in {
-  flex: 1;
-  min-width: 180px;
 }
 .mg-row {
   display: grid;
@@ -1662,7 +1656,6 @@ h1.ghost-line {
 .mg-k {
   color: var(--mute);
 }
-.mg-live,
 .mg-dry {
   display: grid;
   gap: 8px;

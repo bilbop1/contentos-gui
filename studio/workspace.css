@@ -336,3 +336,15 @@
 .take-live [data-status]{overflow-wrap:anywhere}
 .take-wave:disabled{cursor:default;opacity:1}
 .take-confirm [data-delete]{color:light-dark(#a11e2b,#ff9297)}
+
+.upload-state {padding:12px;border-radius:12px;background:var(--s2);overflow-wrap:anywhere}
+.upload-state strong {display:inline-block;border:1px solid currentColor;border-radius:16px;padding:5px 10px;font-size:13px;color:var(--tx2)}
+.upload-state[data-tone=ok] strong {color:var(--ok)}
+.upload-state[data-tone=active] strong {color:var(--ac-hi)}
+.upload-state[data-tone=warn] strong,.public-confirm strong {color:var(--warn)}
+.upload-state small {margin:6px 0}
+.public-confirm {margin:auto;padding:24px;max-width:min(92vw,460px);background:var(--s1);color:var(--tx);border:1px solid var(--line2);border-radius:16px;overflow-wrap:anywhere}
+.public-confirm::backdrop {background:rgb(0 0 0 / .72)}
+.public-confirm h2,.public-confirm p {margin-block:14px}
+.public-confirm [data-step] {margin-inline-start:8px;border-color:var(--warn)}
+.public-confirm button:focus-visible {outline:2px solid var(--ac-hi);outline-offset:3px}

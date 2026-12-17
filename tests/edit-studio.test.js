@@ -1577,7 +1577,8 @@ test('changing thumbnail preserves the note and refreshing Publish preserves tex
   p.q('[data-room=publish]').click();
   await p.wait(()=>p.q('[data-publish] [name=caption]'));
   assert.equal(p.q('[data-publish] [name=caption]').value,'A river through town');
-  assert.equal(p.q('[data-publish] [name=live]').checked,false);
+  assert.equal(p.q('[data-publish] [name=live], [data-publish] dialog'),null);
+  assert.equal(p.q('[data-publish] [data-public]').open,false);
   assert.equal(p.calls.filter(([m,path])=>m==='GET' && path==='/api/oauth/status').length,2);
 });
 

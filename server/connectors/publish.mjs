@@ -8,6 +8,7 @@ import { oauth, hash, nonce, supported } from './oauth.mjs';
 import { tokenVault } from './vault.mjs';
 import { packageReady } from '../video-proof.mjs';
 import { imageType } from '../package.mjs';
+import { confirmations } from './confirmation.mjs';
 import { uploadVideo } from './video-platforms.mjs';
 
 const platforms = ['youtube','facebook','tiktok'];
@@ -25,11 +26,15 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     UPDATE publish_jobs SET state='failed' WHERE state='starting';`);
   const settings = apps ?? (appsFile && existsSync(appsFile) ? JSON.parse(readFileSync(appsFile,'utf8')) : {});
   const client = oauth({ db, apps:settings, now, transport, vault:tokenVault(dir) });
-  const arms = new Map(), confirmations = new Map();
+  const grants = confirmations(now);
   const key = (...args) => hash(JSON.stringify(args));
   const log = (c,p,a) => db.prepare('INSERT INTO publish_audit VALUES (?,?,?,?)').run(c,p,a,now());
   const job = id => db.prepare('SELECT * FROM publish_jobs WHERE id=?').get(id);
-  const update = (id,state,receipt=null) => db.prepare('UPDATE publish_jobs SET state=?,receipt=?,at=? WHERE id=?').run(state,receipt,now(),id);
+  let revision = 0;
+  function update(id,state,receipt=null) {
+    db.prepare('UPDATE publish_jobs SET state=?,receipt=?,at=? WHERE id=?').run(state,receipt,now(),id);
+    revision++;
+  }
 
   async function status() {
     const { verticals } = await decisions();
@@ -37,10 +42,10 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
       id,label, platforms:platforms.map(platform => {
         const row = client.account(platform,id);
         return { platform,configured:client.available(platform,id), connected:!!row?.sealed && client.matches(platform,id,row.account), account:row?.account,
-          name:row?.name,expires:row?.expires,armedUntil:arms.get(key(id,platform,row?.account)) || null };
+          name:row?.name,expires:row?.expires };
       }),
-      history:db.prepare('SELECT platform,action,at FROM publish_audit WHERE channel=? ORDER BY rowid DESC LIMIT 12').all(id),
-      uploads:db.prepare('SELECT platform,media,state,mode,at,receipt FROM publish_jobs WHERE channel=? ORDER BY at DESC LIMIT 20').all(id),
+      history:db.prepare("SELECT platform,CASE WHEN action LIKE 'Live posting enabled%' THEN 'Changed posting settings only' ELSE action END AS action,at FROM publish_audit WHERE channel=? ORDER BY rowid DESC LIMIT 12").all(id),
+      uploads:db.prepare('SELECT platform,media,state,mode,at,receipt FROM publish_jobs WHERE channel=? ORDER BY at DESC').all(id),
     })) });
   }
 
@@ -53,8 +58,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     if (action === 'disconnect') {
       db.prepare('UPDATE oauth_accounts SET sealed=NULL,expires=NULL WHERE platform=? AND channel=?').run(platform,channel);
       db.prepare('DELETE FROM oauth_states WHERE platform=? AND channel=?').run(platform,channel);
-      arms.delete(key(channel,platform,row.account));
-      confirmations.clear();
+      grants.clear();
       log(channel,platform,'Disconnected');
     } else {
       check(action === 'test','No such action.',404);
@@ -74,14 +78,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     check(lane && supported(platform),'Choose a supported destination.',403);
     const connection = client.account(platform,channel);
     const connected = !!connection?.sealed && account === connection.account && client.matches(platform,channel,account);
-    const arm = key(channel,platform,account);
-    if (action === 'arm') {
-      check(connected && platform !== 'tiktok' && input.phrase === 'ARM ' + lane.label,'Confirm the channel name.',403);
-      arms.set(arm,now()+1800000);
-      log(channel,platform,'Live posting enabled for 30 minutes');
-      return { armedUntil:arms.get(arm) };
-    }
-    check(['check','confirm'].includes(action),'Unknown upload action.',404);
+    check(['check','step','confirm'].includes(action),'Unknown upload action.',404);
     const item = data.items.find(i => i.id === input.item && i.vertical === channel && i.kind === 'video');
     check(item && item.hash === input.hash,'The video or channel changed.',409);
     if (item.cut?.state==='cooking') check(false,item.needsVoice?'Record the final voice track first.':'Finish the package before uploading.',409);
@@ -91,21 +88,21 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     check(packageReady(item) && !item.blocked && item.cut?.state !== 'posted','Finish the package before uploading.',409);
     const live = input.mode === 'live', mode = live ? 'live' : 'draft';
     check(!['visibility','privacyStatus','published','video_state','unpublished_content_type','publish_now'].some(k=>Object.hasOwn(input,k)) &&
-      (!input.mode || input.mode === mode),'Use the posting controls to choose visibility.',403);
-    const armed = () => platform !== 'tiktok' && (arms.get(arm) || 0) > now();
-    check(!live || armed(),'Live posting is off.',403);
+      (input.mode === undefined || input.mode === mode),'Use the posting controls to choose visibility.',403);
+    check(!live || platform !== 'tiktok','Only inbox drafts are available.',400);
+    check(input.draftPrivacy === undefined || (!live && platform === 'youtube' &&
+      ['private','unlisted'].includes(input.draftPrivacy)), 'Choose Unlisted or Private.',400);
+    const visibility = live ? 'public' : platform === 'youtube' ? input.draftPrivacy ?? 'private' : 'draft';
+    const storedMode = visibility === 'unlisted' ? 'unlisted' : mode;
     const {title,copy:caption,tags,categoryId,madeForKids,thumbnail:art} = item.post;
     check((input.title == null || input.title === title) && (input.caption == null || input.caption === caption) &&
       (!input.thumbnail || input.thumbnail === art?.hash),'Review the changed title, description or thumbnail.',409);
     check(title && title.length <= 100 && caption.length <= 5000 && !/[<>]/.test(title + caption),'Check the title and description.');
     const approved = approval(item);
     const confirm = action === 'confirm';
-    let grant;
-    if (confirm) {
-      grant = confirmations.get(input.confirmToken);
-      confirmations.delete(input.confirmToken);
-      check(connected && approved && input.consent === true && grant?.expires > now(),'Check this video and account again.',403);
-      check(!live || input.phrase === 'PUBLISH ' + lane.label,'Type the exact confirmation.',403);
+    if (live || confirm || action === 'step') {
+      check(connected && approved,'Check this video and account again.',live ? 409 : 403);
+      if (confirm) check(input.consent === true,'Confirm this upload.',400);
     }
     const source = await media(item.hash);
     check(source?.file && source.type === 'video/mp4','Choose an MP4.',409);
@@ -132,24 +129,29 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     }
     const id = key(platform,account,digest);
     const signature = key(channel,platform,account,item.id,item.hash,item.decision?.seq,digest,input.exportName,
-      mode,item.package.signature,title,caption,tags,categoryId,madeForKids,thumbnail && hash(thumbnail.bytes));
+      mode,visibility,item.package.signature,title,caption,tags,categoryId,madeForKids,thumbnail && hash(thumbnail.bytes));
     checkCut(digest);
     const prior = job(id);
     const unavailable = prior && prior.state !== 'failed';
-    if (!confirm) {
-      const reason = item.blocked || (!approved ? 'Mark the source cut ready first.' : !connected ? 'Connect the account first.' :
+    if (action === 'check') {
+      const reason = item.blocked || (!approved ? 'Approve this cut first.' : !connected ? 'Connect the account first.' :
         unavailable ? (prior.state === 'outcome_unknown' ? waiting : 'This file has already been sent or is uploading.') : null);
-      for (const [k,v] of confirmations) if (v.expires <= now()) confirmations.delete(k);
-      const confirmToken = reason ? null : nonce();
-      if (confirmToken) confirmations.set(confirmToken,{ signature, expires:now()+120000 });
-      return client.safe({ reason, digest, mode, confirmToken, account:connection?.name, channel:lane.label, platform,
-        visibility:live ? 'Public' : ({youtube:'Private',facebook:'Page draft',tiktok:'Creator inbox'})[platform] });
+      return client.safe({ reason, digest, mode, account:connection?.name, channel:lane.label, platform, title,
+        visibility:live ? 'Public' : ({youtube:visibility === 'private' ? 'Private' : 'Unlisted',facebook:'Page draft',tiktok:'Creator inbox'})[platform],
+        ...(reason ? {confirmToken:null} : grants.begin(signature,visibility)) });
     }
-    check(!unavailable && grant.signature === signature,'The video, settings or previous upload changed.',409);
+    check(!unavailable,'Already sent or uploading.',409);
+    if (action === 'step') {
+      check(live,'Choose a public upload first.',400);
+      return grants.advance(input,signature);
+    }
+    grants.finish(input.confirmToken,signature,visibility);
+    if (live) log(channel,platform,'Public publish confirmed (3/3)');
     check(db.prepare(`INSERT INTO publish_jobs VALUES (?,?,?,?,?,'starting',?,NULL)
       ON CONFLICT(id) DO UPDATE SET state='starting',mode=excluded.mode,at=excluded.at WHERE state='failed'`)
-      .run(id,channel,platform,digest,mode,now()).changes === 1,'Already uploading.',409);
+      .run(id,channel,platform,digest,storedMode,now()).changes === 1,'Already uploading.',409);
     db.prepare('INSERT OR REPLACE INTO upload_packages VALUES (?,?)').run(id,item.package.signature);
+    revision++;
     const snapshot = join(dir,'upload-' + nonce() + '.part');
     let uncertain = false;
     try {
@@ -163,10 +165,10 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
         checkCut(digest);
         const current = client.account(platform,channel);
         const latest = events().filter(e => e.item === item.id && ['approve','fix','hold'].includes(e.action)).at(-1);
-        check(current?.sealed && current.account === account && latest?.seq === item.decision.seq && approval(item) && (!live || armed()),'Review the destination again.',409);
+        check(current?.sealed && current.account === account && latest?.seq === item.decision.seq && approval(item),'Review the destination again.',409);
       };
       verify();
-      const result = await uploadVideo({platform,account,access,file:snapshot,title,caption,tags,categoryId,madeForKids,mode,thumbnail,request:client.request,
+      const result = await uploadVideo({platform,account,access,file:snapshot,title,caption,tags,categoryId,madeForKids,mode,draftPrivacy:input.draftPrivacy,thumbnail,request:client.request,
         sending() {
           verify();
           check(db.prepare("UPDATE publish_jobs SET state='publishing' WHERE id=? AND state='starting'").run(id).changes === 1,'Already sent.',409);
@@ -176,8 +178,10 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
       const state = result.thumbnailPending ? 'thumbnail_pending' : 'accepted';
       update(id,state,result.id);
       if (live) cuts?.record(item,'posted','Posted publicly','owner',now());
-      log(channel,platform,live ? 'Public upload accepted' : 'Draft accepted');
-      return { ...result,state };
+      log(channel,platform,live ? 'Public upload accepted' :
+        platform === 'youtube' ? (visibility === 'unlisted' ? 'Draft uploaded (Unlisted)' : 'Draft uploaded (Private)') :
+        platform === 'facebook' ? 'Unpublished Page draft saved' : 'Sent to creator inbox');
+      return { ...result,state,at:job(id).at };
     } catch(e) {
       update(id,uncertain ? 'outcome_unknown' : 'failed');
       log(channel,platform,uncertain ? 'Check the platform' : 'Upload stopped');
@@ -198,7 +202,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     const id=key(target.platform,target.account,item.master?.hash ?? item.hash);
     const prior=job(id);
     // A matching MP4 with different approved copy is not proof that the new draft exists.
-    if (prior && prior.state !== 'failed') return prior.mode === 'draft' && prior.channel === item.vertical &&
+    if (prior && prior.state !== 'failed') return ['draft','unlisted'].includes(prior.mode) && prior.channel === item.vertical &&
       db.prepare('SELECT signature FROM upload_packages WHERE id=?').get(id)?.signature===item.package.signature
       ? {id:prior.receipt,state:prior.state} : {state:'outcome_unknown'};
     const {confirmToken}=await publish('check',input);
@@ -212,7 +216,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     if (path[0] === 'publish' && path.length === 2) return publish(path[1],input);
     check(false,'No such action.',404);
   }
-  return { handle, targets, draft, safe:client.safe, close:()=>db.close(), async callback(platform,origin,state,code) {
+  return { handle, targets, draft, revision:()=>revision, safe:client.safe, close:()=>db.close(), async callback(platform,origin,state,code) {
     const { channel } = await client.finish(platform,origin,state,code);
     log(channel,platform,'Connected');
     return channel;
