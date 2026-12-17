@@ -1,0 +1,23 @@
+{
+  "youtube": {
+    "clientId": "YOUR_CLIENT_ID",
+    "clientSecret": "",
+    "accounts": {
+      "example-channel": "YOUR_YOUTUBE_CHANNEL_ID"
+    }
+  },
+  "facebook": {
+    "clientId": "YOUR_APP_ID",
+    "clientSecret": "",
+    "pages": {
+      "example-channel": "YOUR_PAGE_ID"
+    }
+  },
+  "tiktok": {
+    "clientId": "YOUR_CLIENT_KEY",
+    "clientSecret": "",
+    "accounts": {
+      "example-channel": "YOUR_OPEN_ID"
+    }
+  }
+}

@@ -1,0 +1,59 @@
+# Upload packages
+
+Put `package.json` beside the review file. In a directory with several posts or videos, use `<media stem>.package.json` per item, such as `river.package.json` for `river.mp4`. A named file takes precedence. Use UTF-8 and replace the file atomically. The adapter reads it again on refresh and the Desk checks again before accepting approval. Keep all real packages private.
+
+```json
+{
+  "sha256":"REPLACE_WITH_FINAL_FILE_SHA256",
+  "title":"Crossing the river",
+  "description":"A ferry crosses the river at dusk.",
+  "tags":["ferry","river crossing"],
+  "categoryId":"22",
+  "madeForKids":false,
+  "thumbnail":"river-cover.png",
+  "pinnedComment":"Which bank were you on?",
+  "cutVerdict":{"receiptSha256":"REPLACE_WITH_CUT_RECEIPT_SHA256"},
+  "packagingVerdict":{"receiptSha256":"REPLACE_WITH_PACKAGING_RECEIPT_SHA256"},
+  "musicLicense":{"receiptSha256":"REPLACE_WITH_MUSIC_RECEIPT_SHA256"},
+  "voiceStatus":"final",
+  "readyForOwner":true
+}
+```
+
+Use the lowercase SHA-256 of the final upload original, including for a paired master. A verified preview and master must still match. Any change to the upload bytes, thumbnail, caption or other upload fields requires fresh approval. A separately exported cut must enter review as its own file.
+
+Use a JPEG or PNG inside the package directory up to 2 MiB. The desk checks bytes and locks the image hash. You can also provide `{"file":"river-cover.png","sha256":"..."}`. Only use `"thumbnail":"poster","posterApproved":true` for an explicitly approved frame with a fixed, in-range adapter `posterAt` in seconds. Shorts still require a cover decision, but the thumbnail upload is skipped. Finish the cover in the YouTube app, and add cards and end screens in Studio. The pinned comment is preparation copy and stays local.
+
+For a locked picture waiting only on narration, set `pictureLocked` to true and `voiceStatus` to `guide_voice_pending_swap` and include optional `script.txt` and `Audacity-labels.txt` beside the media. The desk asks for the take and blocks approval until the final recording is in the verified cut.
+
+## Video evidence
+
+An independent verifier deposits records under `verifier-receipts/` in the private app data directory. This directory is trusted. Only the verifier should write there. ContentOS GUI checks consistency and hashes. The verifier authenticates reviewers, checks source media, identifies the strongest rival and enforces additional channel rules. Packages cannot supply paths or embed ballots. Name each file with the lowercase SHA-256 of its exact UTF-8 JSON bytes plus `.json` (256 KiB maximum). Each reference contains only `receiptSha256`. Adapter and disk packages require the same media digest.
+
+Every record has `contract: "video-v2"`, `kind`, the full inbox ID as `item`, and different `writer` and `verifier` IDs. Use lowercase ASCII identifiers starting with a letter or digit, with optional dots, underscores or hyphens, up to 96 characters.
+
+- A `cut` binds `scope: "master"`, `masterSha256`, `encodeSha256`, `derivation` and the complete `frames` count. The judged encode is the review file. Use `original` for identical bytes or `paired-review` for the independently pinned preview paired with the upload original. Both must have the same frame count.
+- A `packaging` record binds `payloadSha256`. Use `packagingHash` in [video-proof.mjs](../server/video-proof.mjs) with the normalized post and review hash. The payload includes platform, account, trimmed title and description, ordered tags, category, audience, cover, comment and related video ID. A cover is the image digest or the exact review hash and frame time. Evidence references are excluded.
+- A `music` record requires `masterSha256`, the post's `platform`, `cleared: true`, a `licenseId` and an `evidenceSha256` matching the document stored alongside it as `<evidenceSha256>.license` (4 MiB maximum). A matching on-disk verdict can also supply the music reference.
+
+Both comparisons require `blind: true`, `unresolvedSplit: false`, `criticalVeto: false`, `strongestSha256` and a nonempty `pairs` array. Each pair identifies `reviewer`, `opponent`, `opponentSha256`, `subjectSha256` (encode or payload), `criticalVeto: false` and both picks. A win has `ab: "A"` and `ba: "B"`. Reversed picks lose. Two `neither` picks also lose. A split, veto, duplicate reviewer/rival or missing order holds the item. Require two distinct non-writer reviewers, at least 60% strict wins and a majority against the strongest rival.
+
+Each cut pair also records `framesReceived`, `continuous: true`, `audioOn: true`, `omissions: 0` and a `calibration` object with `samePicture: true`, the alternate `mutedSha256`, `ab: "A"` and `ba: "B"` for a successful sound check. See the fictional fixture in [inbox.test.js](../tests/inbox.test.js). The approval signature covers the contract, receipt digests, payload and both media hashes.
+
+## Facebook posts
+
+A Page may keep a different public name during a rename. Set the adapter's `post.pageId` or put a private mapping such as `{"New Brand":"12345"}` in `meta-page-aliases.json` under the app data directory before startup. An explicit ID takes precedence. Matching a destination never unlocks it.
+
+For Facebook Page photos and text, use the same file convention with `sha256`, `caption`, `rights:"pass"`, `attributionRequired`, `pinnedComment` when attribution is required, `blindCouncilVerdict` and `readyForOwner`. The adapter supplies the Page name and whether this is a text post. For text, pin the source card. Photo posts require a JPEG or PNG. Required credits must be present before approval. Scheduled first comments wait in private SQLite. Once a minute the desk checks that the Page story is public before sending the saved comment once. Cancellation removes it. Check Facebook before acting on an uncertain result.
+
+For these non-video posts only, a lead records `pass` or `win` after comparing the post against real competition blind. A separate `BLIND-COUNCIL-VERDICT.json` or `<media stem>.BLIND-COUNCIL-VERDICT.json` may supply the verdict, with `{"verdict":"win","sha256":"..."}`. A contradictory or stale verdict blocks approval. The desk checks the recorded result. It does not independently judge creative work. Additional checks use `gate:[{"rule":"Photo credit","tone":"hold"}]`. A hold or failure keeps the item in Still cooking. Never ship private credentials with a package.
+
+## What Approve does
+
+The Desk and Watch wait five seconds. Undo cancels before saving. The decision includes the visible media hash and `packageHash` from `item.package.signature`. A changed package returns 409. Only a saved, matching approval starts work. A refresh, a reconnection and a restart cannot send old approvals. Use Retry on a waiting or failed decision. If a transfer may already have succeeded, check the platform before taking further action.
+
+YouTube receives a private video. Facebook Video receives an unpublished draft. TikTok receives an inbox upload. Public video posting requires a separate timed ARM and one-use check with the typed PUBLISH confirmation. The desk never changes a private upload to public.
+
+For Page photos and text choose Facebook Page settings in Accounts. Draft / Hold is selected by default. Approve cannot contact Meta until the matching Page is connected, the operator selects a mode and types `meta unlocked` for that Page. Scheduling and drafts keep that choice across restarts. Changing modes clears the opt-in. Instant publish also requires a fresh 30-minute ARM session. Auto-schedule reserves at least 15 minutes and spaces posts on the same Page by 15 minutes. Cancel schedule is available until one minute before the slot. Draft / Hold sends an unpublished draft. Instant publish makes the post public after the local undo window while explicitly unlocked. Ordinary manual public sends still require the typed confirmation.
+
+Provider references include the [Meta v25 Page API](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/page.py), [photo options](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/photo.py), [YouTube video fields](https://developers.google.com/youtube/v3/docs/videos) and [thumbnail upload](https://developers.google.com/youtube/v3/docs/thumbnails/set).

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#030712"/>
+      <stop offset="0.5" stop-color="#0b1d3a"/>
+      <stop offset="1" stop-color="#12345a"/>
+    </linearGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#34d399" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#34d399" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#7c6cff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f2a47"/>
+      <stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#night)"/>
+  <path d="M-100 520 C 200 300, 500 760, 820 420 S 1200 380, 1200 380 L1200 640 C 900 700, 700 560, 400 820 S -100 760, -100 760 Z" fill="url(#aurora)"/>
+  <path d="M-100 700 C 260 560, 520 900, 1180 600 L1180 700 C 600 980, 300 720, -100 860 Z" fill="url(#aurora)" opacity="0.5"/>
+  <g fill="#fff" opacity="0.8">
+    <circle cx="120" cy="180" r="3"/><circle cx="340" cy="90" r="2"/><circle cx="560" cy="220" r="3"/>
+    <circle cx="820" cy="140" r="2"/><circle cx="960" cy="300" r="3"/><circle cx="240" cy="360" r="2"/>
+  </g>
+  <path d="M0 1180 L180 900 L320 1060 L520 760 L700 1040 L860 880 L1080 1120 L1080 1260 L0 1260 Z" fill="#0a1426"/>
+  <path d="M520 760 L590 860 L560 860 L620 940 L470 900 Z" fill="#e2e8f0" opacity="0.85"/>
+  <path d="M180 900 L230 980 L150 990 Z" fill="#e2e8f0" opacity="0.7"/>
+  <rect y="1260" width="1080" height="660" fill="url(#water)"/>
+  <path d="M0 1260 L180 1560 L320 1400 L520 1700 L700 1420 L860 1580 L1080 1340 L1080 1260 Z" fill="#0a1426" opacity="0.55"/>
+  <g stroke="#34d399" stroke-opacity="0.25" stroke-width="4">
+    <path d="M200 1330 H420 M560 1390 H880 M120 1460 H360 M640 1520 H940"/>
+  </g>
+  <path d="M470 1300 L610 1300 L590 1330 L490 1330 Z" fill="#020617"/>
+  <rect x="535" y="1200" width="6" height="100" fill="#020617"/>
+  <path d="M541 1210 L600 1290 L541 1290 Z" fill="#cbd5e1" opacity="0.9"/>
+</svg>

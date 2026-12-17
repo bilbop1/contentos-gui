@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1350">
+  <defs>
+    <radialGradient id="light" cx="0.3" cy="0.15" r="1">
+      <stop offset="0" stop-color="#8a5a33"/>
+      <stop offset="0.6" stop-color="#3b2515"/>
+      <stop offset="1" stop-color="#1a0f08"/>
+    </radialGradient>
+    <radialGradient id="bowl" cx="0.45" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#f2e8da"/>
+      <stop offset="1" stop-color="#b9ab98"/>
+    </radialGradient>
+    <radialGradient id="stew" cx="0.45" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#9c4a24"/>
+      <stop offset="1" stop-color="#4e1f0c"/>
+    </radialGradient>
+    <linearGradient id="steam" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="1350" fill="url(#light)"/>
+  <g stroke="#2a1a0e" stroke-width="6" opacity="0.5">
+    <path d="M0 300 H1080 M0 560 H1080 M0 840 H1080 M0 1120 H1080"/>
+  </g>
+  <ellipse cx="560" cy="860" rx="420" ry="330" fill="#120b06" opacity="0.55"/>
+  <ellipse cx="540" cy="800" rx="400" ry="320" fill="url(#bowl)"/>
+  <ellipse cx="540" cy="770" rx="330" ry="250" fill="url(#stew)"/>
+  <ellipse cx="560" cy="740" rx="120" ry="80" fill="#f6efe2"/>
+  <g fill="#6b2b13">
+    <circle cx="380" cy="760" r="34"/><circle cx="700" cy="820" r="30"/><circle cx="460" cy="880" r="28"/>
+    <circle cx="760" cy="700" r="26"/><circle cx="640" cy="900" r="32"/><circle cx="340" cy="860" r="22"/>
+  </g>
+  <g fill="#7fae4a"><circle cx="545" cy="712" r="9"/><circle cx="590" cy="735" r="7"/><circle cx="520" cy="752" r="6"/></g>
+  <path d="M470 470 C 430 390, 520 340, 480 250" stroke="url(#steam)" stroke-width="26" fill="none" stroke-linecap="round"/>
+  <path d="M600 450 C 650 370, 560 320, 610 220" stroke="url(#steam)" stroke-width="20" fill="none" stroke-linecap="round"/>
+  <rect x="860" y="980" width="70" height="300" rx="30" fill="#c9b79c" transform="rotate(-24 895 1130)"/>
+</svg>

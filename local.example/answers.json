@@ -1,0 +1,25 @@
+{
+  "label": "Demo operator",
+  "cards": [
+    {
+      "id": "fjord-demo",
+      "name": "<replace with private display name>",
+      "handles": {
+        "youtube": "@replace_me"
+      },
+      "focalRegions": {
+        "finish": [
+          0.4,
+          0.3,
+          0.1,
+          0.2
+        ]
+      },
+      "reviewers": []
+    }
+  ],
+  "blocked": [
+    "Fictional private studio"
+  ],
+  "settings": {}
+}

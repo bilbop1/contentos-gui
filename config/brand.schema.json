@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "handles": {
+      "type": "object",
+      "properties": {
+        "youtube": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        },
+        "instagram": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        },
+        "tiktok": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        },
+        "x": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        },
+        "facebook": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        },
+        "shorts": {
+          "type": "string",
+          "pattern": "^@[^@\\s]+$"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "focalRegions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minItems": 4,
+        "maxItems": 4
+      }
+    },
+    "hookPlaybook": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "lufs": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "handles"
+  ],
+  "additionalProperties": false
+}

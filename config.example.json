@@ -1,0 +1,22 @@
+{
+  "configVersion": 1,
+  "operator": {
+    "label": "My studio",
+    "timeZone": "America/Chicago"
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4178
+  },
+  "dataDir": "local/data",
+  "watchFolders": [],
+  "harness": {
+    "provider": "off"
+  },
+  "nudge": {
+    "enabled": false,
+    "quietStart": 1,
+    "quietEnd": 10,
+    "useModel": false
+  }
+}

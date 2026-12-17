@@ -1,0 +1,36 @@
+{
+  "configVersion": 1,
+  "operator": {
+    "label": "Local studio",
+    "timeZone": "America/Chicago"
+  },
+  "dataDir": "local/data",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4178,
+    "allowedHosts": []
+  },
+  "mediaRoots": [],
+  "tools": {
+    "ffmpeg": "ffmpeg",
+    "ffprobe": "ffprobe",
+    "python": "python"
+  },
+  "queue": {
+    "kind": "none"
+  },
+  "sources": [],
+  "brands": [],
+  "collisionMinutes": 30,
+  "denylist": "local/denylist.txt",
+  "artifacts": "local.example/artifacts.mjs",
+  "harness": {
+    "provider": "off"
+  },
+  "nudge": {
+    "enabled": false,
+    "quietStart": 1,
+    "quietEnd": 10,
+    "useModel": false
+  }
+}

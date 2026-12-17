@@ -1,0 +1,383 @@
+{
+  "type": "object",
+  "properties": {
+    "configVersion": {
+      "const": 1
+    },
+    "operator": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeZone": {
+          "type": "string", "minLength": 1, "maxLength": 80
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "label",
+        "timeZone"
+      ],
+      "additionalProperties": false
+    },
+    "dataDir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "const": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "allowedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "allowedHosts"
+      ],
+      "additionalProperties": false
+    },
+    "mediaRoots": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "ffmpeg": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ffprobe": {
+          "type": "string",
+          "minLength": 1
+        },
+        "python": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "ffmpeg",
+        "ffprobe",
+        "python"
+      ],
+      "additionalProperties": false
+    },
+    "queue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "none"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "contentos-sched"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "module"
+            },
+            "module": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "module"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "manifest",
+              "git-head",
+              "shared-channel",
+              "module"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "repo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "uniqueItems": true
+    },
+    "brands": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "collisionMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440
+    },
+    "denylist": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hookPlaybook": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifacts": {
+      "type": "string",
+      "minLength": 1
+    },
+    "executive": {
+      "type": "string",
+      "minLength": 1
+    },
+    "blockers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "packets": {
+          "type": "array",
+          "maxItems": 24,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "for": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "leadDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetThreadId", "cli", "database"],
+      "properties": {
+        "targetThreadId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,199}$" },
+        "cli": { "type": "string", "minLength": 1 },
+        "database": { "type": "string", "minLength": 1 }
+      }
+    },
+    "editProjects": {
+      "type": "string",
+      "minLength": 1
+    },
+    "editCapture": {
+      "type": "string",
+      "minLength": 1
+    },
+    "editInterpreter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000
+        }
+      }
+    },
+    "watchFolders": {
+      "type": "array",
+      "maxItems": 24,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "harness": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "off",
+            "auto",
+            "codex-cli",
+            "claude-cli",
+            "gemini-cli"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_./:-]{1,100}$"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000
+        }
+      }
+    },
+    "nudge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "quietStart": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "quietEnd": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "governor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mac": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$"
+        },
+        "model": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_./:-]{1,100}$"
+        },
+        "useModel": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "required": [
+    "configVersion",
+    "operator",
+    "dataDir",
+    "server",
+    "mediaRoots",
+    "tools",
+    "queue",
+    "sources",
+    "brands",
+    "collisionMinutes",
+    "denylist"
+  ],
+  "additionalProperties": false
+}

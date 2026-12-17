@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1026"/>
+      <stop offset="0.55" stop-color="#3b2a5a"/>
+      <stop offset="0.8" stop-color="#e07a4f"/>
+      <stop offset="1" stop-color="#f6c177"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a1a22"/>
+      <stop offset="1" stop-color="#050507"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff5a3c" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ff5a3c"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#fff4d6" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff4d6"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffe3a3"/>
+      <stop offset="1" stop-color="#ffb25b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <circle cx="1310" cy="640" r="260" fill="url(#sun)"/>
+  <path d="M0 640 L240 520 L420 590 L640 470 L860 600 L1080 520 L1320 610 L1560 500 L1920 620 L1920 720 L0 720 Z" fill="#241a33"/>
+  <path d="M0 700 L300 610 L560 680 L820 600 L1100 690 L1400 620 L1700 700 L1920 660 L1920 760 L0 760 Z" fill="#151020"/>
+  <path d="M0 760 L1920 700 L1920 1080 L0 1080 Z" fill="url(#road)"/>
+  <path d="M0 905 L1920 760" stroke="#f6c177" stroke-opacity="0.55" stroke-width="5" stroke-dasharray="70 50"/>
+  <path d="M-40 1010 C 600 930, 1200 840, 1920 780" stroke="url(#trail)" stroke-width="14" fill="none"/>
+  <path d="M-40 1050 C 600 965, 1200 870, 1920 800" stroke="url(#trail)" stroke-width="8" fill="none" stroke-opacity="0.7"/>
+  <path d="M1920 820 C 1400 880, 900 960, 200 1080" stroke="url(#beam)" stroke-width="10" fill="none"/>
+  <path d="M1920 845 C 1400 905, 950 990, 360 1080" stroke="url(#beam)" stroke-width="5" fill="none" stroke-opacity="0.6"/>
+  <g fill="#0a0a0d">
+    <rect x="1180" y="790" width="210" height="58" rx="18"/>
+    <rect x="1225" y="758" width="120" height="44" rx="16"/>
+    <circle cx="1225" cy="850" r="22"/>
+    <circle cx="1350" cy="850" r="22"/>
+  </g>
+  <circle cx="1388" cy="812" r="8" fill="#ff5a3c"/>
+</svg>
