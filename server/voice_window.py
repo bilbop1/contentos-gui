@@ -41,14 +41,28 @@ def select_window(deck, start, end, clock=time):
                          origin, start, end) if selected else []
 
 
+def _whisper_threads():
+    raw = os.environ.get("CONTENTOS_WHISPER_THREADS", "").strip()
+    if raw.isdigit():
+        val = int(raw)
+        if 1 <= val <= 16:
+            return val
+    return min(2, os.cpu_count() or 1)
+
+
 def browser_window(start, end):
-    os.environ.update(HF_HUB_OFFLINE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    allow_download = os.environ.get("CONTENTOS_ALLOW_WHISPER_DOWNLOAD") == "1"
+    threads = _whisper_threads()
+    os.environ.update(OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS=str(threads))
+    if not allow_download:
+        os.environ["HF_HUB_OFFLINE"] = "1"
     from faster_whisper import WhisperModel
     from faster_whisper.audio import decode_audio
     audio = decode_audio(io.BytesIO(sys.stdin.buffer.read()), sampling_rate=16000)
-    audio = audio[:(end - start) * 16]
-    model = WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=1,
-                         num_workers=1, local_files_only=True)
+    if end > start:
+        audio = audio[:(end - start) * 16]
+    model = WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=threads,
+                         num_workers=1, local_files_only=not allow_download)
     segments, _ = model.transcribe(audio, beam_size=1, vad_filter=True, language="en",
                                    condition_on_previous_text=False)
     return [dict(startWallMs=start + round(x.start * 1000),
@@ -56,7 +70,18 @@ def browser_window(start, end):
             for x in segments if x.text.strip() and x.no_speech_prob < .65]
 
 
+def download_model():
+    if os.environ.get("CONTENTOS_ALLOW_WHISPER_DOWNLOAD") != "1":
+        raise RuntimeError("Set CONTENTOS_ALLOW_WHISPER_DOWNLOAD=1 to download the voice model.")
+    from faster_whisper.utils import download_model as fetch_model
+    fetch_model("base.en", local_files_only=False)
+    print(json.dumps(dict(ok=True, model="base.en")))
+
+
 def main(args):
+    if args and args[0] == "--download-model":
+        download_model()
+        return
     start, end = map(int, args[1:3])
     if args[0] == "browser":
         lines = browser_window(start, end)
@@ -72,8 +97,36 @@ def main(args):
                           windowStartMs=start, windowEndMs=end)))
 
 
+def classify_error(exc):
+    name = type(exc).__name__
+    text = f"{name}: {exc}"
+    lower = text.lower()
+    if isinstance(exc, (ModuleNotFoundError, ImportError)) and "faster_whisper" in lower:
+        return "missing_faster_whisper"
+    if (
+        "localentrynotfounderror" in lower
+        or "hf_hub_offline" in lower
+        or "local_files_only" in lower
+        or "cannot find the requested files" in lower
+        or "contentos_allow_whisper_download" in lower
+    ):
+        return "missing_model"
+    if (
+        isinstance(exc, EOFError)
+        or "av.error" in lower
+        or "invaliddataerror" in lower
+        or "invalid data found" in lower
+        or "decode" in lower
+    ):
+        return "decode_failed"
+    if isinstance(exc, TimeoutError) or "timed out" in lower:
+        return "timeout"
+    return "transcription_failed"
+
+
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except Exception:
+    except Exception as exc:
+        print(classify_error(exc), file=sys.stderr)
         sys.exit(1)

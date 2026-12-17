@@ -78,6 +78,11 @@
         "python": {
           "type": "string",
           "minLength": 1
+        },
+        "whisperThreads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
         }
       },
       "required": [

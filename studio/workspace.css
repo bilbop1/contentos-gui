@@ -282,6 +282,12 @@
 .channel-create input{display:block;width:100%;padding:10px;margin:8px 0 14px;color:inherit;background:transparent;border:1px solid var(--line)}
 .package-list,.draft-note{font-size:13px;line-height:1.45;color:var(--tx);white-space:normal;overflow-wrap:anywhere}
 .package-list{padding-left:17px;color:var(--mute)}
+.package-list li+li{margin-top:6px}
+.cards.mini:has(a[href*="tab=publish"]){grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.card .btn[href*="tab=publish"]{margin-top:10px;text-decoration:none}
+.rail-foot a.btn{text-decoration:none;justify-content:center}
+.sent-card .package-list{margin-inline:14px}
+.sent-card a.btn{flex:none;text-align:center}
 .card.mini:has(.package-list,.draft-note) .meta{height:auto;max-height:none;overflow:visible}
 .draft-note a{color:var(--ac)}
 .pack-thumb{max-width:100%;max-height:155px;object-fit:contain}

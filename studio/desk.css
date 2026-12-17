@@ -945,6 +945,20 @@ kbd {
 .z-done .zone-h .i {
   color: var(--ok);
 }
+.z-drawer > summary.zone-h {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.z-drawer > summary.zone-h::-webkit-details-marker {
+  display: none;
+}
+.z-drawer .zh-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tx2);
+}
 .lane.quiet {
   display: grid;
   grid-template-columns: 208px minmax(0, 1fr);

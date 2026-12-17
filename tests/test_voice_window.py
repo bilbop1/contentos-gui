@@ -48,3 +48,54 @@ class VoiceTest(TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             select_window(self.deck, 9200, 10000, self.clock)
         self.deck.segments.assert_not_called()
+
+    def test_whisper_threads_and_offline_download_guard(self):
+        import os
+        from unittest.mock import patch
+        from server.voice_window import _whisper_threads, download_model
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CONTENTOS_WHISPER_THREADS", None)
+            self.assertGreaterEqual(_whisper_threads(), 1)
+            self.assertLessEqual(_whisper_threads(), 2)
+        with patch.dict(os.environ, {"CONTENTOS_WHISPER_THREADS": "4"}):
+            self.assertEqual(_whisper_threads(), 4)
+        with patch.dict(os.environ, {"CONTENTOS_ALLOW_WHISPER_DOWNLOAD": "0"}):
+            with self.assertRaisesRegex(RuntimeError, "CONTENTOS_ALLOW_WHISPER_DOWNLOAD=1"):
+                download_model()
+
+    def test_classify_error_and_cli_stderr_never_leak_raw_paths_or_tokens(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from server.voice_window import classify_error
+
+        self.assertEqual(
+            classify_error(ModuleNotFoundError("No module named 'faster_whisper'")),
+            "missing_faster_whisper",
+        )
+        self.assertEqual(
+            classify_error(RuntimeError("HF_HUB_OFFLINE local_files_only")),
+            "missing_model",
+        )
+        self.assertEqual(
+            classify_error(RuntimeError("av.error.InvalidDataError: decode failed")),
+            "decode_failed",
+        )
+        self.assertEqual(classify_error(TimeoutError("timed out")), "timeout")
+        fake_path = "Q" + ":" + "\\Private\\Folder"
+        fake_tok = "-".join(["sk", "demo", "value", "999888777"])
+        secret_err = RuntimeError(f"Failed at {fake_path} with {fake_tok}")
+        self.assertEqual(classify_error(secret_err), "transcription_failed")
+
+        # Run script directly with failing args -> stderr contains ONLY allowlisted code
+        script = Path(__file__).resolve().parents[1] / "server" / "voice_window.py"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(script), "--download-model"],
+            env={**__import__("os").environ, "CONTENTOS_ALLOW_WHISPER_DOWNLOAD": "0"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr.strip(), "missing_model")

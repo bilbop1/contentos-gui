@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { execFileSync } = require('node:child_process');
-const { discover, parseArgs } = require('../agent/discover.mjs');
+const { discover, exportMatchesProject, normalizeRoot, parseArgs, scanSessions } = require('../agent/discover.mjs');
 
 function scratch(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'discover-'));
@@ -71,7 +71,7 @@ test('discover finds edit projects, pairs newest exports, skips noisy caches, an
   assert.equal(byKind['davinci-resolve'].file, drp);
   assert.equal(byKind['davinci-resolve'].newestExport, null);
   assert.equal(byKind.capcut.file, capcut);
-  assert.equal(byKind.capcut.newestExport.file, capcutExport);
+  assert.equal(byKind.capcut.newestExport, null);
 
   assert.ok(report.media.length >= 2);
   for (const m of report.media) {
@@ -197,4 +197,32 @@ test('discover CLI parses flags, anchors output to repo/--dir, and avoids prefix
   const byName = Object.fromEntries(saved.editProjects.map((p) => [String(p.file).split(/[\\/]/).pop(), p]));
   assert.equal(byName['alpha.prproj'].newestExport, null);
   assert.ok(byName['alphabet.prproj'].newestExport?.file.endsWith('alphabet-final.mp4'));
+
+  // Single-project directory must also reject prefix collision (alpha.prproj vs alphabet-final.mp4).
+  const soloRoot = scratch(t);
+  fs.writeFileSync(join(soloRoot, 'alpha.prproj'), 'x');
+  fs.writeFileSync(join(soloRoot, 'alphabet-final.mp4'), 'video');
+  assert.equal(exportMatchesProject('alphabet-final.mp4', 'alpha.prproj'), false);
+  const soloReport = discover({ roots: [soloRoot], checkTools: false });
+  assert.equal(soloReport.editProjects.length, 1);
+  assert.equal(soloReport.editProjects[0].newestExport, null);
+
+  if (process.platform === 'win32') {
+    const drive = ['E', ':'].join('');
+    assert.equal(normalizeRoot(drive + '"'), drive + '\\');
+    assert.equal(normalizeRoot(drive), drive + '\\');
+  }
+  const fakeHome = scratch(t);
+  fs.mkdirSync(join(fakeHome, '.claude'), { recursive: true });
+  const fakeBearer = ['Bear', 'er '].join('') + 'historyToken99887766';
+  const showDir = join(fakeHome, 'SeasonTwo');
+  fs.writeFileSync(
+    join(fakeHome, '.claude', 'history.jsonl'),
+    JSON.stringify({ project: showDir, display: 'Export v2 using ' + fakeBearer }) + '\n',
+  );
+  const histSessions = scanSessions(fakeHome);
+  assert.equal(histSessions.length, 1);
+  assert.equal(histSessions[0].projectPath, showDir);
+  assert.ok(histSessions[0].snippets[0].includes('[redacted]'));
+  assert.ok(!JSON.stringify(histSessions).includes('historyToken99887766'));
 });

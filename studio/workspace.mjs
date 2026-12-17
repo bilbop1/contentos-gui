@@ -1,4 +1,4 @@
-import { h, icon, api, dur } from './ui.mjs';
+import { h, icon, api, dur, checklist } from './ui.mjs';
 import { stamp, waiting, historyOf } from './cuts.mjs';
 import { scopeUrl } from './channels.mjs';
 
@@ -89,17 +89,22 @@ export function tabs(s, root, pause, toast, publish) {
     if (pending) return;
     if (!i) { review.innerHTML = '<p>Open Edit &amp; yap to make changes to this clip.</p>'; return; }
     const link = scopeUrl(i.vertical) + '#/stage/' + encodeURIComponent(i.id) + '/';
-    review.innerHTML = `<div class="review-info"><small data-cut="${h(i.cut?.state || '')}">${h(i.status.label)}</small><h2>${h(i.title)}</h2><p>${h(i.receipt || i.verdict)}</p>
+    review.innerHTML = `<div class="review-info"><small data-cut="${h(i.cut?.state || '')}">${h(i.status.label)}</small><h2>${h(i.title)}</h2>
+      ${i.blocked ? checklist(i) : `<p>${h(i.receipt || i.verdict)}</p>`}
       ${(i.drafts||[]).map(d=>'<p>'+h(d.label)+'</p>').join('')}
-      ${i.blocked ? `<p>${h(i.blocked)}</p>` : ''}
       <div class="review-links"><a href="${link}cut">Full review ${icon('right')}</a>
       ${i.master ? `<a href="${h(i.master.stream)}" target="_blank" rel="noopener">Watch the ${i.master.width === 3840 ? '4K ' : ''}original ${icon('right')}</a>` : ''}
       ${takes.length > 1 ? `<button data-ab>${icon('compare')} Compare thumbnails · ${picked ? 'B' : 'A'}</button>${takes[1].hash.endsWith('.alt') ? '' : `<a href="${link}compare">Compare takes</a>`}` : ''}</div>
       ${historyOf(i)}
       ${i?.cut?.rejected || i?.cut?.state === 'posted' ? '' : `<textarea placeholder="What needs fixing?" aria-label="What needs fixing?"></textarea>
       ${i.cut ? '<button class="btn send-back" data-review-action="reject">Send back this cut</button>' : ''}`}</div>
-      <div class="decision-line">${waiting(i) || i.cut?.state === 'posted' ? stamp(i) : i.decision ? `<b>${h(({ approve:'Marked ready', fix:'Changes requested', hold:'On hold' })[i.decision.action] || 'Saved')}</b><button class="btn" data-review-action="undo">Undo</button>` :
-      `<small>Approve to save private drafts on connected accounts.</small><button class="btn primary" data-review-action="approve" ${i.blocked ? 'disabled' : ''}>${icon('check')} Approve</button><button class="btn" data-review-action="fix">Fix</button><button class="btn" data-review-action="hold">Hold</button>`}</div>`;
+      <div class="decision-line">${i.blocked ? `<button class="btn" data-open-publish>Open Publish</button>
+        ${i.decision?.action==='hold' ? '<button class="btn" data-review-action="undo">Clear hold</button>' :
+          !waiting(i) && !i.decision ? '<button class="btn" data-review-action="fix">Send fix</button>' : ''}` :
+      waiting(i) || i.cut?.state === 'posted' ? stamp(i) : i.decision ? `<b>${h(({ approve:'Marked ready', fix:'Changes requested', hold:'On hold' })[i.decision.action] || 'Saved')}</b><button class="btn" data-review-action="undo">Undo</button>` :
+      `<small>Approve to save private drafts on connected accounts.</small><button class="btn primary" data-review-action="approve">${icon('check')} Approve</button><button class="btn" data-review-action="fix">Fix</button><button class="btn" data-review-action="hold">Hold</button>`}</div>`;
+    const openPublish = review.querySelector('[data-open-publish]');
+    if (openPublish) openPublish.onclick = () => set('publish');
     const ab = review.querySelector('[data-ab]');
     if (ab) ab.onclick = compare;
     review.querySelectorAll('[data-review-action]').forEach(b => b.onclick = () => decide(b.dataset.reviewAction));

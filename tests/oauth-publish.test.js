@@ -284,6 +284,31 @@ test('an absent, legacy or incomplete video package cannot mint or use a grant',
   assert.equal(s.calls.length,0);
 });
 
+test('a single unfinished voice check allows a confirmed draft only, and a send-back revokes it',async t=>{
+  const s=setup(t), base=await s.connect('youtube');
+  s.item.rev=s.event.seq;
+  s.event.revoked=1;
+  s.item.decision=null;
+  s.item.needsVoice=true;
+  s.item.cut={state:'cooking',blocked:true,seq:4};
+  const missing=['Finish the voice track'];
+  Object.assign(s.item.package,{ready:false,missing});
+  const input={...base,overrideIncomplete:true,visibility:'unlisted',sha256:base.hash,cutSeq:4,
+    packageSignature:s.item.package.signature,missing};
+  const grant=async()=> (await s.send('publish/check',input)).confirmToken;
+  const confirmToken=await grant();
+  await assert.rejects(s.send('publish',{...input,consent:true}),{status:409});
+  s.item.cut={state:'working',blocked:true,rejected:true,seq:5};
+  await assert.rejects(s.send('publish',{...input,cutSeq:5,consent:true,confirmToken}),{status:409});
+  s.item.cut={state:'cooking',blocked:true,seq:6};
+  await assert.rejects(grant(),{status:409});
+  assert.equal(s.calls.length,0);
+  input.cutSeq=6;
+  assert.equal((await s.send('publish',{...input,consent:true,confirmToken:await grant()})).state,'accepted');
+  assert.equal(s.item.needsVoice,true);
+  assert.equal(s.item.package.ready,false);
+});
+
 test('a missing package or voice take is not reported as a rejected cut',async t=>{
   const s=setup(t);
   const request=await s.connect('youtube');

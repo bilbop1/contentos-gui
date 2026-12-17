@@ -85,7 +85,7 @@ export function voiceTakes({folder,writeJson,queue,project,outbox,onUpstream,now
         const name='preview-'+d.revision+'.wav';
         const dest=join(dir,name);
         if(!await stat(dest).catch(()=>null)) await combine(dir,d,name);
-        return {dest};
+        return {dest, download: url.searchParams.get('download') === '1' ? p.id + '-voice.wav' : null};
       }
       const text=async()=>({script:(p.scriptFile && await script(p.scriptFile)) || await script(join(dirname(p.file),'script.txt')),
         labels:await script(join(dirname(p.file),'Audacity-labels.txt'))});
@@ -142,6 +142,20 @@ export function voiceTakes({folder,writeJson,queue,project,outbox,onUpstream,now
         check(last && length(d)>0 && d.takes.some(t=>t.peaks.some(v=>v>50)),'Check the mic and record your voice first.',409);
         check(await current(p),'This cut changed. Reopen the recording.',409);
         last.open=false;
+        if(!route){
+          const wavName='voice-local-'+d.revision+'.wav';
+          const wav=await combine(dir,d,wavName), manifest=join(dir,'voice-local-'+d.revision+'.json');
+          const detail={...d,kind:'voice-take',channels:1,format:'s16le',frames:length(d),wav,at:now(),localOnly:true};
+          await writeJson(manifest,detail);
+          await writeJson(state,d);
+          return {
+            savedLocal:true,
+            deliveryStatus:'local',
+            revision:d.revision,
+            frames:length(d),
+            wavUrl:'/api/edit/voice-takes/'+encodeURIComponent(p.id)+'/preview?hash='+encodeURIComponent(hash)+'&rev='+d.revision+'&download=1',
+          };
+        }
         d.ticket??='voice-'+randomUUID();
         const wav=await combine(dir,d,d.ticket+'.wav'), manifest=join(dir,d.ticket+'.json');
         const detail={...d,kind:'voice-take',channels:1,format:'s16le',frames:length(d),wav,at:now()};
@@ -160,7 +174,7 @@ export function voiceTakes({folder,writeJson,queue,project,outbox,onUpstream,now
       await rm(join(dir,'preview-'+(d.revision-1)+'.wav'),{force:true}).catch(()=>{});
       return await view();
     });
-    if(result.dest) return serve(req,res,result.dest,'audio/wav');
+    if(result.dest) return serve(req,res,result.dest,'audio/wav',result.download);
     if(result.handoff){
       if(route) await outbox.deliver(result.project,result.handoff,true);
       const row=(await outbox.rows()).find(x=>x.itemId===result.handoff);

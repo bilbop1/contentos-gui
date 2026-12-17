@@ -1,7 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {JSDOM}=require('jsdom');
-const {recorder}=require('../studio/recordings.mjs');
+const {recorder, resampleInt16}=require('../studio/recordings.mjs');
 const {endRecording}=require('../studio/end-recording.mjs');
 const {createDock,voiceMarkup}=require('../studio/voice-dock.mjs');
 
@@ -54,17 +54,13 @@ test('all 30 seconds stay live, send once at zero, keep talking and confirm tras
   assert.equal(send,2);
 });
 
-test('browser auto keeps its recording past the rollover and stops only on send',async t=>{
+test('browser auto keeps its recording past 3 minutes and stops only on send',async t=>{
   const {win,root}=page(t);
   const saved=global.window;
   global.window=win;t.after(()=>{global.window=saved;});
   root.innerHTML=voiceMarkup;
-  let now=1000,instance,roll,stop=0;
+  let now=1000,instance,stop=0;
   const sent=[];
-  const original=win.setTimeout.bind(win);
-  win.setTimeout=(fn,delay)=>delay===179000?(roll=fn,99):original(fn,delay);
-  const clear=win.clearTimeout.bind(win);
-  win.clearTimeout=n=>n===99?roll=null:clear(n);
   Object.defineProperty(win.navigator,'mediaDevices',{value:{getUserMedia:async()=>({getTracks:()=>[{stop(){}}]})}});
   win.MediaRecorder=class{
     constructor(){instance=this;}
@@ -75,7 +71,7 @@ test('browser auto keeps its recording past the rollover and stops only on send'
   dock.show(true);dock.modeTo('auto');await tick();
   instance.ondataavailable({data:new win.Blob(['before'])});
   now+=170000;
-  assert.ok(roll);dock.pastEnd();assert.equal(roll,null);
+  dock.pastEnd();
   now+=29999;
   assert.equal(stop,0);
   assert.equal(instance.state,'recording');
@@ -190,4 +186,32 @@ test('refresh recovers unacknowledged audio for the matching cut only',async t=>
   assert.equal(q('pre').textContent,'Keep this script.');
   assert.equal(win.localStorage.key(0),stale);
   assert.equal(win.localStorage.length,1);r.destroy();
+});
+
+test('recorder exposes Export WAV link, resamples non-48kHz audio, and stays unlocked on local save', async (t) => {
+  const { root, q } = page(t);
+  const r = recorder(root, {
+    projectId: 'clip',
+    request: async (path, o) => {
+      if (!o) return { hash: 'abc', frames: 48000, cursor: 48000, revision: 2, peaks: [4000], script: '' };
+      if (path.endsWith('/send')) return { savedLocal: true, deliveryStatus: 'local', wavUrl: '/api/edit/voice-takes/clip/preview?hash=abc&rev=2&download=1' };
+      return { hash: 'abc', frames: 48000, cursor: 48000, revision: 2, peaks: [4000] };
+    },
+  });
+  await r.ready;
+  const link = q('[data-export-wav]');
+  assert.equal(link.hidden, false);
+  assert.match(link.getAttribute('href'), /download=1/);
+  await q('[data-send]').onclick();
+  assert.equal(q('[data-record]').disabled, false);
+  assert.equal(q('[data-undo]').disabled, false);
+  assert.equal(q('[data-trash]').disabled, false);
+  assert.match(q('[data-save]').textContent, /Export WAV/i);
+  // Resampler converts 44.1 kHz to ~48 kHz cleanly
+  const out = [];
+  const feed = resampleInt16(44100, 48000, (b) => out.push(...b));
+  feed(new Int16Array(4410).fill(1000));
+  assert.ok(out.length >= 4790 && out.length <= 4810, String(out.length));
+  assert.equal(out[100], 1000);
+  r.destroy();
 });

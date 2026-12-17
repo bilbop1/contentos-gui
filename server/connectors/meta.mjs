@@ -415,6 +415,7 @@ export function metaConnector({
   }
 
   async function publish(input, automatic) {
+    requireValue(input.overrideIncomplete !== true,'Finish the checks before posting to Facebook.',409);
     const mode = input.mode ?? 'dry_run';
     requireValue(['dry_run', 'live'].includes(mode), 'Mode is dry_run or live.', 400);
     const p = await inspect(input);

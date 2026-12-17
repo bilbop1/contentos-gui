@@ -1,12 +1,12 @@
-import {endRecording} from './end-recording.mjs';
+import {endRecording, confirmDelete} from './end-recording.mjs';
 import {recorder} from './recordings.mjs';
-import { createDock, storedMode, voiceMarkup } from './voice-dock.mjs';
+import { createDock, createVoiceTransport, storedMode, voiceMarkup } from './voice-dock.mjs';
 import { publishPanel } from './publish.mjs';
 import { rail, scopeFrom } from './channels.mjs';
 import { followCuts, historyOf, waiting } from './cuts.mjs';
 import { episode, channelOf, roomHeader, episodeList, tabs } from './workspace.mjs';
 import { micMeter } from './mic.mjs';
-import { h, icon, api, el } from './ui.mjs';
+import { h, icon, api, el, ct } from './ui.mjs';
 import { camera, captionAt, clock, cuts, duration, gain, layout, stillAt, toSource, toTimeline } from './timeline.mjs';
 
 // Live edit studio. Watch the video straight through and say what is wrong. At the end the
@@ -43,6 +43,7 @@ const S = {
   projects: [],
   vids: [],
   capture: false,
+  transcriber: null,
   view: null, // { project, timeline, canUndo, canRedo, exports, job }
   t: 0,
   playing: false,
@@ -177,10 +178,12 @@ function render() {
         <button type="button" class="btn" data-ed="redo">Redo</button>
         <button type="button" class="btn tint" data-ed="export">${icon('save')}<span>Export MP4</span></button>
       </div>
+      ${!S.capture && S.transcriber && !S.transcriber.ready ? `<div class="ed-held" data-ed-transcriber role="status"><p><b>Voice-to-text isn't installed yet.</b><span>Recordings still save as raw audio on this computer so you can transcribe them later or download them.${S.transcriber.installHint ? ' ' + h(S.transcriber.installHint) : ''}</span></p></div>` : ''}
       ${voiceMarkup}
       <div class="ed-note" hidden></div>
       <div data-ed-unsent aria-live="polite" hidden></div>
       <div class="ed-held" data-ed-held hidden></div>
+      <div data-ed-captures aria-live="polite" hidden></div>
     </section>
     <aside class="room-panel" data-review></aside>
     <aside class="room-panel" data-publish></aside>
@@ -215,15 +218,13 @@ function render() {
     v.addEventListener('seeked', () => settle(v));
   }
   dock = createDock({ root:$('.voice-shell',mainEl), desktop:S.capture, projectId:p.id, sessionId:S.session,
+    transcriber:S.transcriber,
+    onSavedCapture:()=>refresh(),
     duck, status:data=>{
       if(S.tab==='voice')return;
       lastSignal=data; meter.receive(data); S.countdown?.feed(data);
     }, apply:capture,
-    send:async(path,body) => {
-      const r = await post(path,{...body,hash:p.hash});
-      if (r.reason === 'playback') await refresh();
-      return r;
-    },
+    ...createVoiceTransport({ api, refresh, hash: p.hash, win: window, fetchImpl: fetch }),
     onMode(mode) {
       S.auto = mode === 'auto';
       if (!S.auto) hideCount();
@@ -271,12 +272,21 @@ function renderTimeline() {
   if (S.view.waitingNotes?.reason === 'playback') {
     held.innerHTML = `<p><b>The mic picked up words from the video. Nothing sent.</b><span>${h(S.view.waitingNotes.text)}</span></p><button class="btn" data-ed="discard" data-id="${h(S.view.waitingNotes.id)}">Dismiss</button><button class="btn" data-ed="retry">Use as notes</button>`;
   }
+  const caps = $('[data-ed-captures]', mainEl);
+  const savedList = S.view.savedCaptures ?? [];
+  caps.hidden = !savedList.length;
+  caps.innerHTML = savedList.map((c) => {
+    const secs = c.durationMs ? (c.durationMs / 1000).toFixed(1) + 's · ' : '';
+    const when = c.createdAt ? ct(c.createdAt) : '';
+    const msg = c.error || (c.status === 'transcribing' ? 'Transcribing saved audio…' : 'Saved on this computer. Ready to transcribe or download.');
+    return `<div class="ed-held" data-capture="${h(c.id)}"><p><b>Saved audio${when ? ' · ' + h(when) : ''}</b><span>${h(secs + msg)}</span></p><div class="ed-row"><button type="button" class="btn primary" data-ed="retry-capture" data-id="${h(c.id)}">${icon('send')}Retry transcription</button><a class="btn" href="${h(c.downloadUrl)}" download>Download audio</a><button type="button" class="btn" data-ed="delete-capture" data-id="${h(c.id)}">Delete</button></div></div>`;
+  }).join('');
   renderExports();
 }
 function deliveryLabel(p) {
   if (p.deliveryStatus === 'delivered') return p.queued ? "Sent to T3's queue" : 'Sent to your team';
   if (p.deliveryStatus === 'pending') return 'Sending to T3…';
-  if (p.deliveryError === 'not_configured') return "T3 isn't connected. Saved here only";
+  if (p.deliveryError === 'not_configured') return 'Saved on timeline · Copy note';
   if (p.deliveryError === 'route_changed') return 'The team changed. Check where this note goes.';
   if (p.deliveryError === 'unverified_history') return "Saved here. Can't confirm it reached T3.";
   return "Didn't reach T3 yet";
@@ -812,7 +822,7 @@ function hear(event, d) {
     return renderPins();
   }
   if (event === 'lead_delivery') {
-    if (d.deliveryStatus !== 'pending') toast(deliveryLabel(d), d.deliveryStatus === 'failed' ? 'fail' : 'ok');
+    if (d.deliveryStatus !== 'pending') toast(deliveryLabel(d), d.deliveryError === 'not_configured' ? 'info' : d.deliveryStatus === 'failed' ? 'fail' : 'ok');
     return refresh();
   }
   if (event === 'timeline') return refresh();
@@ -946,6 +956,7 @@ async function boot() {
       if (S.scope) S.projects = S.projects.filter(p => channelOf(S.inbox,p) === S.scope);
     } else S.inbox = null;
     S.capture = list.capture && ['127.0.0.1','localhost'].includes(window.location.hostname);
+    S.transcriber = list.transcriber ?? null;
   } catch {
     S.projects = [];
   }
@@ -1012,6 +1023,21 @@ document.addEventListener('click', async (e) => {
     if (act === 'retry') {
       await post('autocapture/retry', { projectId: S.view.project.id, captureId: S.view.waitingNotes?.id });
       return refresh();
+    }
+    if (act === 'retry-capture') {
+      const r = await post('voice/captures/' + encodeURIComponent(t.dataset.id) + '/retry', { projectId: S.view.project.id });
+      if (r.status === 'failed') toast(r.error || 'Still could not transcribe. Your audio is still saved.', 'fail');
+      else if (r.transcript) toast('Transcribed · ' + r.transcript, 'ok');
+      else toast(r.error || 'No clear words came through. Your audio is still saved.', 'info');
+      return refresh();
+    }
+    if (act === 'delete-capture') {
+      if (await confirmDelete(mainEl, true)) {
+        await post('voice/captures/' + encodeURIComponent(t.dataset.id) + '/delete', { confirm: true, projectId: S.view.project.id });
+        toast('Saved audio deleted.', 'info');
+        return refresh();
+      }
+      return;
     }
     if (act === 'send-export') {
       S.exportChoice = S.view.exports[Number(t.dataset.index)]?.name;
@@ -1082,7 +1108,13 @@ window.addEventListener('hashchange', () => {
   const id = requestedProject();
   if (id && id !== S.view?.project.id) open(id);
 });
-window.addEventListener('pagehide', () => { S.closed = true; hideCount(); narration?.destroy(); dock?.destroy(); });
+window.addEventListener('beforeunload', (e) => {
+  if (dock?.hasPendingAudio?.() || narration?.isRecording?.()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+window.addEventListener('pagehide', () => { S.closed = true; hideCount(); Promise.resolve(dock?.flush?.({ keepalive: true })).catch(() => {}); narration?.destroy(); dock?.destroy(); });
 window.setInterval(() => {
   if (document.visibilityState === 'visible') beat(true);
   timer();

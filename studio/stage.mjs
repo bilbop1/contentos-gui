@@ -1,5 +1,5 @@
 import { stamp, waiting } from './cuts.mjs';
-import { h, icon, tc, dur, verbs, short, api, ct, plan, fresh } from './ui.mjs';
+import { h, icon, tc, dur, verbs, short, api, ct, plan, fresh, checklist, publishLink } from './ui.mjs';
 
 const MODES = [
   ['cut', 'Cut'],
@@ -33,7 +33,7 @@ export function createStage(ctx) {
     return list.length ? list : ['cut'];
   };
   const home = (i) => (i.kind === 'image' ? (i.modes.includes('post') ? 'post' : avail(i)[0]) : 'cut');
-  const role = (i) => (ctx.status(i)?.saved ? 'done' : i.owner ? 'call' : i.blocked ? 'held' : 'agent');
+  const role = (i) => i.blocked ? 'held' : ctx.status(i)?.saved ? 'done' : i.owner ? 'call' : 'agent';
 
   function open(id, mode = 'cut', take) {
     const i = ctx.items().find((x) => x.id === id);
@@ -137,7 +137,7 @@ export function createStage(ctx) {
     const rows = i.receipts ?? [];
     return `<section class="r-verdict v-${r}">
       <p class="v-tag">${tag}</p>
-      <p class="v-line">${h(i.verdict ?? i.receipt ?? '')}</p>
+      <div class="v-line">${i.blocked ? checklist(i) : h(i.verdict ?? i.receipt ?? '')}</div>
       ${
         rows.length || m.hash
           ? `<details class="r-more"${open ? ' open' : ''}><summary>${icon('right')}<span>Details</span><span class="num">${rows.length}</span></summary>
@@ -149,7 +149,7 @@ export function createStage(ctx) {
   // `said` is the verdict line drawn right above. The reason never repeats it.
   function pick(i, said) {
     const r = i.recommendation;
-    if (!r?.label) return '';
+    if (i.blocked || !r?.label) return '';
     const why = said ? fresh(r.why, said) : r.why;
     return `<section class="r-pick">
       <span class="spark">${icon(i.perimeter ? 'lock' : 'spark')}</span>
@@ -242,16 +242,19 @@ export function createStage(ctx) {
   // The same decision bar on every surface: the filled button is the recommendation and
   // Enter triggers it. What happens if nothing is pressed sits right under it.
   function foot(i) {
-    if (waiting(i)) return `<div class="rail-foot">${stamp(i)}<p class="blocked">${h(i.blocked)}</p></div>`;
     const st = ctx.status(i);
+    if (i.blocked && !cur.fixing) return `<div class="rail-foot">${stamp(i)}
+      <div class="acts2">${publishLink(i)}
+      ${st?.action === 'hold' ? '<button class="btn" data-s="undo">Clear hold</button>' :
+        !st && !waiting(i) ? '<button class="btn" data-s="fix">Send fix</button>' : ''}</div></div>`;
     if (st)
       return `<div class="rail-foot"><div class="decided-row s-${st.action}">${icon(st.action === 'approve' ? 'check' : st.action === 'fix' ? 'fix' : 'hold')}<div><b>${verbs[st.action]}</b><span>${st.saved ? (st.at ? ct(st.at) : '') : 'Saving in a moment'}${st.note ? ' · ' + h(st.note) : ''}</span></div><button type="button" class="btn" data-s="undo">${icon('undo')}Undo</button></div></div>`;
     const p = plan(i);
     const t = cur.fixing
       ? `<div class="fixbox"><p class="cap">Fix note${isVideo(media(i, cur.take)) ? ' at <span class="num" data-fixtc></span>' : ''}${cur.point ? ' · pinned to a spot' : ''}</p><input class="fix-in" type="text" maxlength="500" placeholder="${h(i.recommendation?.note ?? 'What should change?')}" aria-label="Fix note"><p class="hint">Click the frame to pin a spot</p><div class="acts2"><button type="button" class="btn primary" data-s="sendfix">${icon('send')}Send fix</button><button type="button" class="btn" data-s="cancelfix">Cancel</button></div></div>`
       : '';
+    if (i.blocked) return `<div class="rail-foot">${t}</div>`;
     return `<div class="rail-foot">${t}
-      ${i.blocked ? `<p class="blocked">${icon('lock')}${h(i.blocked)}</p>` : ''}
       <button type="button" class="btn primary big${cur.confirm ? ' armed' : ''}" data-s="accept">${icon(cur.confirm ? 'lock' : p.icon)}<span class="lbl">${h(cur.confirm ? 'Click again to confirm' : p.label)}</span></button>
       <div class="acts2">${p.others.map((o) => `<button type="button" class="btn" data-s="${o.act}">${icon(o.icon)}${o.label}</button>`).join('')}</div>
       <p class="skip"><b>If you skip it:</b> ${h(lower(p.skipped))}</p>
@@ -767,7 +770,7 @@ export function createStage(ctx) {
   function act(a) {
     const i = item();
     const st = ctx.status(i);
-    if (a === 'undo') return ctx.undo();
+    if (a === 'undo') return ctx.undo(i);
     if (a === 'sendfix') return sendFix(root.querySelector('.fix-in')?.value ?? '');
     if (a === 'cancelfix') {
       cur.fixing = false;
@@ -782,7 +785,7 @@ export function createStage(ctx) {
     if (st) return;
     if (a === 'accept') {
       const p = plan(i);
-      if (p.act === 'approve' && i.blocked) return ctx.toast(i.blocked, 'fail');
+      if (!p.act) return;
       if (p.act === 'fix' && !p.note) return act('fix');
       if (!confirmed(p.label)) return;
       return ctx.decide(i, p.act, p.note, extra());
@@ -792,7 +795,7 @@ export function createStage(ctx) {
       if (!confirmed('Approve')) return;
       return ctx.decide(i, 'approve', null, extra());
     }
-    if (a === 'hold') return ctx.decide(i, 'hold', i.recommendation?.action === 'hold' ? i.recommendation.note : null, extra());
+    if (a === 'hold' && !i.blocked) return ctx.decide(i, 'hold', i.recommendation?.action === 'hold' ? i.recommendation.note : null, extra());
     if (a === 'fix') {
       cur.fixing = true;
       cur.main?.pause();

@@ -1,5 +1,13 @@
 import { replaceState } from './replace-state.mjs';
-import { voiceWindow } from './voice-window.mjs';
+import {
+  BROWSER_WINDOW_MS,
+  MAX_BASE64_CHARS,
+  MAX_UPLOAD_BYTES,
+  detectAudioFormat,
+  probeTranscriber,
+  transcribeAudio,
+  voiceWindow,
+} from './voice-window.mjs';
 import { previewWords } from './preview-words.mjs';
 import { micFeed } from './mic.mjs';
 import { execFile } from 'node:child_process';
@@ -31,6 +39,7 @@ const RING_MS = 5 * 60 * 1000;
 const FRESH_MS = 5000;
 const RECENT_MS = 30000;
 const slug = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+const CLIENT_CAPTURE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const WAITING = { trimStart: 'Trim the start', trimEnd: 'Trim the end', cut: 'Cut frames', slide: 'Move a cut', ease: 'Ease a camera move', punch: 'Punch in', unzoom: 'Remove a zoom', caption: 'Fix a caption', audio: 'Fix the audio', endcard: 'Fix the end card', hold: 'Hold the picture still', footage: 'Needs new footage' };
 
 // A source is too heavy to scrub when a second of it is this big, or its keyframes are this far apart.
@@ -85,8 +94,8 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
         const audioCodec = await run(tools.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', file], { windowsHide: true, timeout: 30000 }).then((r) => r.stdout.trim().split(/\s+/)[0] || null, () => null);
         const seconds = Number(format.duration) || frames / fps;
         probes.set(key, { fps, frames, width: s.width, height: s.height, audio: !!audioCodec, audioCodec, mbps: Number(format.bit_rate) > 0 ? Number(format.bit_rate) / 1e6 : (st.size * 8) / 1e6 / seconds, sourceKey: st.size + '-' + Math.round(st.mtimeMs) });
-      } catch {
-        probes.set(key, null);
+      } catch (err) {
+        probes.set(key, err?.code === 'ENOENT' ? { missingTool: true } : null);
       }
     }
     return probes.get(key);
@@ -128,6 +137,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     // A desk card links by its own id. If that video is also one of the set-up ones, they are the same project.
     const p = all.find((x) => x.id === id) ?? all.find((x) => id.startsWith('item-') && x.item === id.slice(5));
     requireValue(p, 'No such video.', 404);
+    requireValue(!p.media?.missingTool, 'Install FFmpeg and ffprobe to open videos in Edit.', 503);
     requireValue(p.media, "That video file is missing or can't be read.", 409);
     return p;
   }
@@ -268,7 +278,10 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     // A job that was still marked as running when the server stopped never finished.
     return j && j.state === 'running' ? { ...j, state: 'interrupted' } : (j ?? null);
   }
-  const brief = (p) => ({ id: p.id, title: p.title, group: p.group, item: p.item, hash:p.hash, desk: !!p.desk, available: !!p.media, fps: p.media?.fps, width: p.media?.width, height: p.media?.height, sourceSec: p.media ? p.media.frames / p.media.fps : undefined });
+  const brief = (p) => {
+    const m = p.media && !p.media.missingTool ? p.media : null;
+    return { id: p.id, title: p.title, group: p.group, item: p.item, hash:p.hash, desk: !!p.desk, available: !!m, ...(p.media?.missingTool ? { missingTool: true } : {}), fps: m?.fps, width: m?.width, height: m?.height, sourceSec: m ? m.frames / m.fps : undefined };
+  };
   // Fixes the channel's own pipeline already made, listed in a small file beside the video. They
   // show as pins next to the owner's own notes. Read only, cleaned like any outside text, and a
   // pin whose id is already on the timeline is not shown twice.
@@ -310,8 +323,9 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
       .reverse().map(r => ({ intent: r.ask, deliveryStatus: r.deliveryStatus, queued: r.queued }));
     const unsent = notes.filter(r => r.deliveryStatus !== 'delivered').map(r => ({ id: r.itemId, intent: r.ask, ...receipt(r) }));
     const held = await waiting(p.id);
+    const savedCaptures = await savedAudioCaptures(p.id);
     const copy = copyView(await smooth(p));
-    return { unsent, earlierNotes, project: { ...brief(p), media: '/api/edit/media/' + p.id + '?k=' + encodeURIComponent(p.media.sourceKey), preview: { ...copy, url: copy.state === 'ready' ? '/api/edit/media/' + p.id + '/preview?k=' + encodeURIComponent(p.media.sourceKey) : undefined } }, waitingNotes: held ? { id: held.id, at: held.at, text: held.text.slice(0, 600), reason: held.reason ?? null } : null, pipelineMarkers: await pipelineMarks(p, tl), timeline: tl, durationSec: duration(tl), canUndo: h.past.length > 0, canRedo: h.future.length > 0, exports: await exportsOf(p.id), exporting: exporting.has(p.id), job: await lastJob(p.id) };
+    return { unsent, earlierNotes, project: { ...brief(p), media: '/api/edit/media/' + p.id + '?k=' + encodeURIComponent(p.media.sourceKey), preview: { ...copy, url: copy.state === 'ready' ? '/api/edit/media/' + p.id + '/preview?k=' + encodeURIComponent(p.media.sourceKey) : undefined } }, waitingNotes: held ? { id: held.id, at: held.at, text: held.text.slice(0, 600), reason: held.reason ?? null } : null, savedCaptures, pipelineMarkers: await pipelineMarks(p, tl), timeline: tl, durationSec: duration(tl), canUndo: h.past.length > 0, canRedo: h.future.length > 0, exports: await exportsOf(p.id), exporting: exporting.has(p.id), job: await lastJob(p.id) };
   }
 
   // ---------- who is watching what ----------
@@ -496,12 +510,173 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
   // hands its audio over exactly once, and the playhead reports only live for five minutes, so
   // what is saved here is already lined up with the video and can be read again at any time.
   const capturesFile = join(home, 'captures.json');
-  async function keepCapture(row) {
-    const list = (await readJson(capturesFile, [])).filter((c) => c.id !== row.id);
-    list.push(row);
-    await writeJson(capturesFile, list.slice(-40));
+  let captureChain = Promise.resolve();
+  const captureLock = (fn) => {
+    const next = captureChain.then(fn, fn);
+    captureChain = next.catch(() => {});
+    return next;
+  };
+  const capturePath = (row) => {
+    if (!row?.audioFile || typeof row.audioFile !== 'string') return null;
+    if (row.audioFile.includes('..')) return null;
+    const full = join(home, row.audioFile);
+    return full.startsWith(home) ? full : null;
+  };
+  const captureUrls = (id, projectId) => {
+    const qs = projectId ? 'projectId=' + encodeURIComponent(projectId) : '';
+    return {
+      audioUrl: '/api/edit/voice/captures/' + encodeURIComponent(id) + '/audio' + (qs ? '?' + qs : ''),
+      downloadUrl: '/api/edit/voice/captures/' + encodeURIComponent(id) + '/audio?' + (qs ? qs + '&' : '') + 'download=1',
+    };
+  };
+  const captureMetaFile = (projectId, captureId, create = false) => {
+    if (!slug.test(projectId ?? '') || !/^cap-[a-z0-9-]+$/.test(captureId ?? '')) return null;
+    const dir = create ? join(folder(projectId), 'captures') : join(home, projectId, 'captures');
+    if (create) mkdirSync(dir, { recursive: true });
+    return join(dir, captureId + '.meta.json');
+  };
+  const readCaptureMeta = async (projectId, captureId) => {
+    const file = captureMetaFile(projectId, captureId, false);
+    return file ? readJson(file, null) : null;
+  };
+  const AUDIO_META_KEYS = [
+    'audioFile',
+    'audioExt',
+    'audioMime',
+    'audioBytes',
+    'audioSha256',
+    'clientCaptureId',
+    'partial',
+    'durationMs',
+    'createdAt',
+    'mode',
+    'windowStartMs',
+    'windowEndMs',
+    'hash',
+  ];
+  function mergeCapture(existing, next) {
+    if (!existing) return next;
+    const out = { ...next };
+    for (const k of AUDIO_META_KEYS) {
+      if (out[k] === undefined && existing[k] !== undefined) out[k] = existing[k];
+    }
+    return out;
   }
-  const waiting = async (id) => (await readJson(capturesFile, [])).filter((c) => !c.applied && !c.recorded && (!id || c.projectId === id || !c.projectId) && now() - c.at < 24 * 3600 * 1000).at(-1) ?? null;
+  async function writeCaptureLocked(row) {
+    const existingList = await readJson(capturesFile, []);
+    const fromList = existingList.find((c) => c.id === row.id) ?? null;
+    const pid = row.projectId ?? fromList?.projectId ?? null;
+    const fromSidecar = pid ? await readCaptureMeta(pid, row.id) : null;
+    const merged = mergeCapture(fromSidecar ?? fromList, row);
+    if (merged.audioFile && merged.projectId) {
+      Object.assign(merged, captureUrls(merged.id, merged.projectId));
+      const metaFile = captureMetaFile(merged.projectId, merged.id, true);
+      if (metaFile) await writeJson(metaFile, merged);
+    }
+    const list = existingList.filter((c) => c.id !== merged.id);
+    list.push(merged);
+    const pinned = list.filter((c) => c.audioFile && !c.applied && !c.recorded && c.status !== 'dismissed');
+    const pinnedIds = new Set(pinned.map((c) => c.id));
+    const recent = list.filter((c) => !pinnedIds.has(c.id)).slice(-40);
+    await writeJson(capturesFile, [...recent, ...pinned]);
+    return merged;
+  }
+  async function findCaptureByClientIdLocked(folderId, clientCaptureId) {
+    if (!clientCaptureId || !slug.test(folderId)) return null;
+    const capDir = join(home, folderId, 'captures');
+    for (const name of await readdir(capDir).catch(() => [])) {
+      if (!name.endsWith('.meta.json')) continue;
+      const meta = await readJson(join(capDir, name), null);
+      if (meta?.projectId === folderId && meta.clientCaptureId === clientCaptureId && meta.status !== 'dismissed') {
+        return meta;
+      }
+    }
+    const rows = await readJson(capturesFile, []);
+    return rows.find((c) => c?.projectId === folderId && c.clientCaptureId === clientCaptureId && c.status !== 'dismissed') ?? null;
+  }
+  async function keepCapture(row) {
+    return captureLock(() => writeCaptureLocked(row));
+  }
+  async function resolveProjectId(raw) {
+    if (typeof raw !== 'string' || !slug.test(raw)) return null;
+    const resolved = await project(raw).catch(() => null);
+    return resolved?.id ?? raw;
+  }
+  function authoritativeCaptureProjectId({ routeProjectId = null, bodyProjectId = undefined, queryProjectId = null } = {}) {
+    const hasBody = bodyProjectId !== undefined && bodyProjectId !== null;
+    const hasQuery = queryProjectId !== undefined && queryProjectId !== null;
+    if (routeProjectId !== null && routeProjectId !== undefined) {
+      if (hasBody) requireValue(bodyProjectId === routeProjectId, 'That recording belongs to another video.', 403);
+      if (hasQuery) requireValue(queryProjectId === routeProjectId, 'That recording belongs to another video.', 403);
+      return routeProjectId;
+    }
+    if (hasBody && hasQuery) {
+      requireValue(bodyProjectId === queryProjectId, 'That recording belongs to another video.', 403);
+    }
+    return hasBody ? bodyProjectId : queryProjectId;
+  }
+  async function findOwnedCapture(captureId, rawProjectId) {
+    requireValue(typeof captureId === 'string' && /^cap-[a-z0-9-]+$/.test(captureId), 'No such saved recording.', 404);
+    requireValue(typeof rawProjectId === 'string' && slug.test(rawProjectId), 'Choose a video first.', 400);
+    const ownerId = await resolveProjectId(rawProjectId);
+    requireValue(ownerId, 'Choose a video first.', 400);
+    const direct = await readCaptureMeta(ownerId, captureId);
+    if (direct?.audioFile) {
+      requireValue(direct.projectId === ownerId, 'That recording belongs to another video.', 403);
+      return direct;
+    }
+    const rows = await readJson(capturesFile, []);
+    const row = rows.find((x) => x.id === captureId && x.audioFile);
+    if (row) {
+      requireValue(row.projectId === ownerId, 'That recording belongs to another video.', 403);
+      return row;
+    }
+    for (const entry of await readdir(home, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory() || entry.name === ownerId) continue;
+      const other = await readCaptureMeta(entry.name, captureId);
+      if (other?.audioFile) requireValue(false, 'That recording belongs to another video.', 403);
+    }
+    requireValue(false, 'No such saved recording.', 404);
+  }
+  async function savedAudioCaptures(id) {
+    const byId = new Map();
+    if (id && slug.test(id)) {
+      const capDir = join(home, id, 'captures');
+      for (const name of await readdir(capDir).catch(() => [])) {
+        if (!name.endsWith('.meta.json')) continue;
+        const meta = await readJson(join(capDir, name), null);
+        if (meta?.id && meta.projectId === id) byId.set(meta.id, meta);
+      }
+    }
+    for (const c of await readJson(capturesFile, [])) {
+      if (c?.id && !byId.has(c.id)) byId.set(c.id, c);
+    }
+    const out = [];
+    for (const c of byId.values()) {
+      if (!c.audioFile || c.applied || c.recorded || c.status === 'dismissed') continue;
+      if (id && c.projectId && c.projectId !== id) continue;
+      const full = capturePath(c);
+      if (!full || !existsSync(full)) continue;
+      out.push({
+        id: c.id,
+        projectId: c.projectId,
+        createdAt: c.createdAt ?? c.at,
+        durationMs: c.durationMs ?? null,
+        status: c.status ?? 'saved',
+        error: c.error ?? null,
+        reason: c.reason ?? null,
+        audioBytes: c.audioBytes ?? null,
+        clientCaptureId: c.clientCaptureId ?? null,
+        partial: c.partial === true,
+        ...captureUrls(c.id, c.projectId),
+      });
+    }
+    return out.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  }
+  const waiting = async (id) =>
+    (await readJson(capturesFile, []))
+      .filter((c) => !c.applied && !c.recorded && c.text && !(c.audioFile && ['saved', 'failed', 'transcribing'].includes(c.status)) && (!id || c.projectId === id || !c.projectId) && now() - c.at < 24 * 3600 * 1000)
+      .at(-1) ?? null;
   const lastJobAt = new Map(); // video -> when its last job finished, so talk between two watches is not a note
   // The model that reads the notes: injected, or the command named in the private overlay.
   const configured = interpreter ?? (config.editInterpreter?.command ? (prompt) => askCli(config.editInterpreter, prompt) : null);
@@ -552,8 +727,16 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     const span = session && (!selected || input.auto) ? (watchSpan(session.samples, ids, lastJobAt.get(p.id) ?? 0) ?? watchSpan(session.samples, ids, 0)) : null;
     const { kept, ignored } = hear({ segments, span, stamp: (wall) => (session ? playhead(session, ids, wall) : null), typedAt: () => (session ? playhead(session, ids, at) : null) });
     if (!kept.length) return { ok: true, applied: false, reason: 'said_before_watching', projectId: p.id, ignoredCount: ignored.length, ignored };
-    const capture = { id: typeof input.captureId === 'string' ? input.captureId : 'cap-' + at.toString(36) + '-' + randomUUID().slice(0, 6), at, projectId: p.id, source, text: kept.map((l) => l.text).join(' '), lines: kept, ignored, applied: false };
-    await keepCapture(capture);
+    const capture = await keepCapture({
+      id: typeof input.captureId === 'string' ? input.captureId : 'cap-' + at.toString(36) + '-' + randomUUID().replace(/-/g, '').slice(0, 12),
+      at,
+      projectId: p.id,
+      source,
+      text: kept.map((l) => l.text).join(' '),
+      lines: kept,
+      ignored,
+      applied: false,
+    });
     if (source !== 'manual') send('transcript', { projectId:p.id, text:capture.text });
     return answer(p, capture);
   }
@@ -681,7 +864,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
       }
       tl.markers = tl.markers.slice(-200);
       await outbox.stage(leads);
-      if (leads.length) onUpstream?.(p, leads[0].said || leads[0].ask);
+      if (leads.length && config.leadDelivery) onUpstream?.(p, leads[0].said || leads[0].ask);
       if (items.length) await commit(p, tl, before);
       const applied = items.some(i => i.localApplied) || (!leads.length && !!left.length);
       // What the model never got to read stays saved, lined up, for Retry.
@@ -723,8 +906,8 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
       return null;
     }
   }
-  async function autocapture(input, selection, samples) {
-    const projectId = typeof input?.projectId === 'string' && slug.test(input.projectId) ? input.projectId : undefined;
+  async function autocapture(input, selection, samples, existingCapture = null) {
+    const projectId = typeof input?.projectId === 'string' && slug.test(input.projectId) ? input.projectId : existingCapture?.projectId;
     let got = selection ?? await helper();
     const cutoff=sessions.get(input.sessionId)?.discarded?.get(projectId);
     if(cutoff && got && !selection && !(got.windowStartMs>=cutoff)) {
@@ -738,11 +921,32 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     const text = typeof got.text === 'string' ? got.text.trim() : '';
     // A silent rewatch is not an edit.
     if (got.empty || !text) {
+      if (existingCapture?.audioFile) {
+        const kept = await keepCapture({ ...existingCapture, status: 'saved', reason: 'empty', error: 'No clear words came through. You can retry or download the audio.' });
+        send('autocapture_empty', { projectId, reason: 'empty' });
+        return { ok: true, saved: true, applied: false, reason: 'empty', captureId: kept.id, ...captureUrls(kept.id, kept.projectId) };
+      }
       send('autocapture_empty', { projectId, reason: 'empty' });
       return { ok: true, applied: false, reason: 'empty' };
     }
     // Written down as it came, before anything else, in case no video can be found for it.
-    const saved = { id: 'cap-' + now().toString(36) + '-' + randomUUID().slice(0, 6), at: now(), projectId, hash:input.hash, source: 'autocapture', auto:input.mode === 'auto', text, windowStartMs: got.windowStartMs, windowEndMs: got.windowEndMs, segments: Array.isArray(got.segments) ? got.segments : [], applied: false };
+    const saved = {
+      ...(existingCapture ?? {}),
+      id: existingCapture?.id ?? ('cap-' + now().toString(36) + '-' + randomUUID().slice(0, 6)),
+      at: existingCapture?.at ?? now(),
+      createdAt: existingCapture?.createdAt ?? now(),
+      projectId,
+      hash: input.hash ?? existingCapture?.hash,
+      source: 'autocapture',
+      auto: input.mode === 'auto',
+      text,
+      windowStartMs: got.windowStartMs,
+      windowEndMs: got.windowEndMs,
+      segments: Array.isArray(got.segments) ? got.segments : [],
+      status: 'transcribed',
+      error: null,
+      applied: false,
+    };
     const script = projectId && (await projects()).find(p => p.id === projectId || (p.item && 'item-' + p.item === projectId))?.scriptFile;
     const dialogue = script ? await readFile(script,'utf8').catch(()=>'') : '';
     const windowSamples = (samples ?? sessions.get(input.sessionId))?.samples.filter(s=>s.visible &&
@@ -757,13 +961,272 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     }
     await keepCapture(saved);
     const result = await useCapture(saved,samples);
-    return { ...result, transcript:text };
+    return { ...result, transcript:text, ...(saved.audioFile ? { audioFile: saved.audioFile, ...captureUrls(saved.id, saved.projectId) } : {}) };
   }
   async function useCapture(saved,samples) {
     const out = await yap({ text: saved.text, hash:saved.hash, auto:saved.auto, windowStartMs: saved.windowStartMs, windowEndMs: saved.windowEndMs, segments: saved.segments, source: 'autocapture', projectId: saved.projectId, captureId: saved.id },samples);
-    // Words said before the watch began were not notes. They are done with.
-    if (out.reason === 'said_before_watching') await keepCapture({ ...saved, applied: true, appliedAt: now(), reason: out.reason });
+    // Words said before the watch began were not notes. Keep saved browser audio intact on disk.
+    if (out.reason === 'said_before_watching') {
+      if (saved.audioFile) {
+        await keepCapture({ ...saved, status: 'saved', applied: false, reason: out.reason, error: 'Spoken before playback started. Your audio is still saved here.' });
+        return { ...out, saved: true, captureId: saved.id, ...captureUrls(saved.id, saved.projectId) };
+      }
+      await keepCapture({ ...saved, applied: true, appliedAt: now(), reason: out.reason });
+    }
     return { ...out, captureId: saved.id };
+  }
+  async function saveBrowserAudio(input) {
+    requireValue(input && typeof input === 'object', 'Expected audio.', 400);
+    const projectId = typeof input.projectId === 'string' && slug.test(input.projectId) ? input.projectId : null;
+    requireValue(projectId, 'Choose a video first.', 400);
+    let clientCaptureId = null;
+    if (input.clientCaptureId !== undefined && input.clientCaptureId !== null) {
+      requireValue(
+        typeof input.clientCaptureId === 'string' && CLIENT_CAPTURE_ID_RE.test(input.clientCaptureId),
+        'Invalid capture ID.',
+        400,
+      );
+      clientCaptureId = input.clientCaptureId;
+    }
+    const partial = input.partial === true || input.partial === '1' || input.partial === 'true';
+    let bytes;
+    if (Buffer.isBuffer(input.bytes)) {
+      requireValue(input.bytes.length <= MAX_UPLOAD_BYTES, 'Recording too large.', 413);
+      bytes = input.bytes;
+    } else {
+      requireValue(typeof input.audio === 'string' && input.audio.length <= MAX_BASE64_CHARS, 'Recording too large.', 413);
+      bytes = Buffer.from(input.audio, 'base64');
+      requireValue(bytes.length <= MAX_UPLOAD_BYTES, 'Recording too large.', 413);
+    }
+    const fmt = detectAudioFormat(bytes);
+    requireValue(bytes.length && fmt, 'Choose a browser audio recording.', 415);
+    const resolved = await project(projectId).catch(() => null);
+    const folderId = resolved?.id ?? projectId;
+    const audioSha256 = createHash('sha256').update(bytes).digest('hex');
+    const a = Number.isSafeInteger(input.startWallMs) ? input.startWallMs : null;
+    const b = Number.isSafeInteger(input.endWallMs) ? input.endWallMs : null;
+    const durationMs = a != null && b != null && b > a ? b - a : null;
+    return captureLock(async () => {
+      const at = now();
+      const existing = clientCaptureId ? await findCaptureByClientIdLocked(folderId, clientCaptureId) : null;
+      if (existing) {
+        const existingBytes = Number.isFinite(existing.audioBytes) ? existing.audioBytes : 0;
+        const existingPartial = existing.partial === true;
+        const shouldReplace =
+          bytes.length > existingBytes || (!partial && existingPartial && bytes.length >= existingBytes);
+        if (!shouldReplace) {
+          return { row: existing, bytes: null, unchanged: true };
+        }
+        const id = existing.id;
+        const capDir = join(folder(folderId), 'captures');
+        mkdirSync(capDir, { recursive: true });
+        const relAudio = join(folderId, 'captures', id + fmt.ext);
+        const absAudio = join(home, relAudio);
+        const tmp = absAudio + '.' + randomUUID() + '.part';
+        await writeFile(tmp, bytes);
+        await replaceState(tmp, absAudio);
+        if (existing.audioFile && existing.audioFile !== relAudio) {
+          const oldAbs = capturePath(existing);
+          if (oldAbs && oldAbs !== absAudio) await unlink(oldAbs).catch(() => {});
+        }
+        const nextMode = ['hold', 'click', 'auto'].includes(input.mode) ? input.mode : (existing.mode || 'auto');
+        const row = await writeCaptureLocked({
+          ...existing,
+          id,
+          at,
+          createdAt: existing.createdAt ?? at,
+          updatedAt: at,
+          projectId: folderId,
+          clientCaptureId,
+          partial,
+          hash: typeof input.hash === 'string' ? input.hash : (existing.hash ?? null),
+          source: 'autocapture',
+          mode: nextMode,
+          auto: nextMode === 'auto',
+          windowStartMs: a ?? existing.windowStartMs ?? null,
+          windowEndMs: b ?? existing.windowEndMs ?? null,
+          durationMs: durationMs ?? existing.durationMs ?? null,
+          audioFile: relAudio,
+          audioExt: fmt.ext,
+          audioMime: fmt.mime,
+          audioBytes: bytes.length,
+          audioSha256,
+          status: 'saved',
+          error: null,
+          reason: null,
+          applied: false,
+          recorded: false,
+          text: '',
+          segments: [],
+          lines: undefined,
+        });
+        return { row, bytes, unchanged: false };
+      }
+      const id = 'cap-' + at.toString(36) + '-' + randomUUID().replace(/-/g, '').slice(0, 12);
+      const capDir = join(folder(folderId), 'captures');
+      mkdirSync(capDir, { recursive: true });
+      const relAudio = join(folderId, 'captures', id + fmt.ext);
+      const absAudio = join(home, relAudio);
+      const tmp = absAudio + '.' + randomUUID() + '.part';
+      await writeFile(tmp, bytes);
+      await replaceState(tmp, absAudio);
+      const nextMode = ['hold', 'click', 'auto'].includes(input.mode) ? input.mode : 'auto';
+      const row = await writeCaptureLocked({
+        id,
+        at,
+        createdAt: at,
+        projectId: folderId,
+        clientCaptureId,
+        partial,
+        hash: typeof input.hash === 'string' ? input.hash : null,
+        source: 'autocapture',
+        mode: nextMode,
+        auto: nextMode === 'auto',
+        windowStartMs: a,
+        windowEndMs: b,
+        durationMs,
+        audioFile: relAudio,
+        audioExt: fmt.ext,
+        audioMime: fmt.mime,
+        audioBytes: bytes.length,
+        audioSha256,
+        status: 'saved',
+        error: null,
+        applied: false,
+        text: '',
+      });
+      return { row, bytes, unchanged: false };
+    });
+  }
+  async function uploadBrowserVoice(input) {
+    // Save raw audio to disk FIRST before any session, window, or Python check.
+    const { row, bytes, unchanged } = await saveBrowserAudio(input);
+    if (unchanged) {
+      return {
+        ok: true,
+        saved: true,
+        duplicate: true,
+        applied: !!row.applied,
+        status: row.status ?? 'saved',
+        reason: row.reason ?? undefined,
+        captureId: row.id,
+        projectId: row.projectId,
+        clientCaptureId: row.clientCaptureId ?? undefined,
+        audioBytes: row.audioBytes ?? undefined,
+        audioFile: row.audioFile,
+        ...(row.text ? { transcript: row.text } : {}),
+        ...(row.error ? { error: row.error } : {}),
+        ...captureUrls(row.id, row.projectId),
+      };
+    }
+    if (row.partial) {
+      return {
+        ok: true,
+        saved: true,
+        applied: false,
+        partial: true,
+        status: 'saved',
+        captureId: row.id,
+        projectId: row.projectId,
+        clientCaptureId: row.clientCaptureId ?? undefined,
+        audioBytes: row.audioBytes ?? undefined,
+        audioFile: row.audioFile,
+        ...captureUrls(row.id, row.projectId),
+      };
+    }
+    const at = now();
+    const a = row.windowStartMs ?? at - (row.durationMs || 5000);
+    const b = row.windowEndMs ?? at;
+    const mode = row.mode;
+    const windowOk = Number.isSafeInteger(a) && Number.isSafeInteger(b) && a > 0 && a < b &&
+      b - a <= BROWSER_WINDOW_MS && b <= at + 500 && b >= at - 30000;
+    const session = sessions.get(input.sessionId);
+    const samples = session && { samples: [...session.samples] };
+    const last = samples?.samples.at(-1);
+    const sessionIds = new Set([row.projectId, input.projectId].filter(Boolean));
+    const sessionOk = !!last?.visible && sessionIds.has(last.projectId) && Math.abs(last.wall - b) < 5000 &&
+      !samples.samples.some((s) => s.wall >= a && s.wall <= b && !sessionIds.has(s.projectId));
+
+    await keepCapture({ ...row, status: 'transcribing' });
+    if (!windowOk || !sessionOk) {
+      const error = !windowOk
+        ? 'That recording window expired, so your audio was saved here. Click Retry to transcribe it.'
+        : 'Your editing session reset while recording, so your audio was saved here. Click Retry to transcribe it.';
+      const reason = !windowOk ? 'window_expired' : 'session_expired';
+      await keepCapture({ ...row, status: 'failed', reason, error });
+      return { ok: true, saved: true, applied: false, status: 'failed', reason, captureId: row.id, projectId: row.projectId, error, ...captureUrls(row.id, row.projectId) };
+    }
+    const got = await transcribeAudio({
+      startWallMs: a,
+      endWallMs: b,
+      mode,
+      projectId: row.projectId,
+      bytes,
+      browser: true,
+      config,
+      capture,
+    });
+    if (!got.ok) {
+      await keepCapture({ ...row, status: 'failed', reason: 'transcribe_failed', error: got.error });
+      return { ok: true, saved: true, applied: false, status: 'failed', reason: 'transcribe_failed', captureId: row.id, projectId: row.projectId, error: got.error, ...captureUrls(row.id, row.projectId) };
+    }
+    if (mode === 'hold' && got.segments.length) got.segments[0].startWallMs = a;
+    return autocapture({ ...input, projectId: row.projectId, mode }, got, samples, row);
+  }
+  async function retrySavedAudio(captureId, projectId) {
+    const row = await findOwnedCapture(captureId, projectId);
+    const absAudio = capturePath(row);
+    requireValue(absAudio && existsSync(absAudio), 'The saved audio file is missing.', 404);
+    const bytes = await readFile(absAudio);
+    await keepCapture({ ...row, status: 'transcribing', error: null });
+    const at = now();
+    const startWallMs = Number.isSafeInteger(row.windowStartMs) ? row.windowStartMs : at - (row.durationMs || 5000);
+    const endWallMs = Number.isSafeInteger(row.windowEndMs) && row.windowEndMs > startWallMs ? row.windowEndMs : startWallMs + (row.durationMs || 5000);
+    const got = await transcribeAudio({
+      startWallMs,
+      endWallMs,
+      mode: row.mode || 'auto',
+      projectId: row.projectId,
+      bytes,
+      browser: true,
+      config,
+      capture,
+    });
+    if (!got.ok) {
+      await keepCapture({ ...row, status: 'failed', reason: 'transcribe_failed', error: got.error });
+      return { ok: true, saved: true, applied: false, status: 'failed', reason: 'transcribe_failed', captureId: row.id, projectId: row.projectId, error: got.error, ...captureUrls(row.id, row.projectId) };
+    }
+    const text = typeof got.text === 'string' ? got.text.trim() : '';
+    if (!text) {
+      const error = 'No clear words came through. You can retry or download the audio.';
+      await keepCapture({ ...row, status: 'saved', reason: 'empty', error });
+      return { ok: true, saved: true, applied: false, reason: 'empty', captureId: row.id, projectId: row.projectId, error, ...captureUrls(row.id, row.projectId) };
+    }
+    const updated = await keepCapture({
+      ...row,
+      auto: false,
+      status: 'transcribed',
+      error: null,
+      reason: null,
+      text,
+      windowStartMs: got.windowStartMs,
+      windowEndMs: got.windowEndMs,
+      segments: got.segments,
+    });
+    const result = await useCapture(updated, null);
+    return { ...result, transcript: text, status: 'transcribed', captureId: row.id, projectId: row.projectId, audioFile: updated.audioFile, ...captureUrls(row.id, row.projectId) };
+  }
+  async function deleteSavedAudio(captureId, input, projectId) {
+    const ownerProjectId = authoritativeCaptureProjectId({
+      routeProjectId: projectId ?? null,
+      bodyProjectId: input?.projectId,
+    });
+    const row = await findOwnedCapture(captureId, ownerProjectId);
+    requireValue(input?.confirm === true, 'Confirm before deleting this recording.', 409);
+    const absAudio = capturePath(row);
+    if (absAudio) await unlink(absAudio).catch(() => {});
+    await keepCapture({ ...row, status: 'dismissed', applied: true, recorded: true });
+    return { ok: true, id: captureId, projectId: row.projectId };
   }
   async function retryCapture(input) {
     const id = typeof input?.projectId === 'string' && slug.test(input.projectId) ? (await project(input.projectId)).id : undefined;
@@ -811,7 +1274,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     return { ok: true, started: true, name, work };
   }
 
-  async function file(req, res, path, type) {
+  async function file(req, res, path, type, downloadName = null) {
     const st = statSync(path, { throwIfNoEntry: false });
     requireValue(st?.isFile(), 'That file is gone.', 404);
     let start = 0,
@@ -829,9 +1292,13 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
       if (start > end || start >= st.size) return res.writeHead(416, { 'Content-Range': 'bytes */' + st.size }).end();
       res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + st.size);
     }
-    res.setHeader('Cache-Control', type==='audio/wav'?'no-store':'private, max-age=3600');
+    res.setHeader('Cache-Control', type.startsWith('audio/') ? 'no-store' : 'private, max-age=3600');
     res.setHeader('ETag', tag);
     res.setHeader('Last-Modified', new Date(st.mtimeMs).toUTCString());
+    if (downloadName) {
+      const safe = String(downloadName).replace(/[^\w.-]/g, '-');
+      res.setHeader('Content-Disposition', 'attachment; filename="' + safe + '"');
+    }
     res.writeHead(range ? 206 : 200, { 'Content-Length': end - start + 1, 'Content-Type': type, 'Accept-Ranges': 'bytes' });
     if (req.method === 'HEAD') return res.end();
     // Big reads: a high-bitrate video is megabytes a second, and small chunks only add turns.
@@ -847,11 +1314,29 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     }});
   // ---------- routes ----------
   async function handle(req, res, { method, path, url, json, body, localEditor }) {
-    const [a, b, c, d, e] = path;
+    const [a, b, c, d, e, f] = path;
     if(a==='voice-takes') return recordings(req,res,{method,path,url,json,body,localEditor});
     const read = method === 'GET' || method === 'HEAD';
     if (read) {
-      if (a === 'projects' && !b) return json({ projects: (await projects()).map(brief), capture: !!capture || (!!config.editCapture && existsSync(config.editCapture)) });
+      if (a === 'projects' && !b) {
+        const hasDesktop = !!capture || (!!config.editCapture && existsSync(config.editCapture));
+        const transcriber = hasDesktop
+          ? { ready: true, mode: 'desktop', reason: null, installHint: null }
+          : await probeTranscriber(config);
+        return json({ projects: (await projects()).map(brief), capture: hasDesktop, transcriber });
+      }
+      if ((a === 'voice' && b === 'captures' && c && d === 'audio' && !e) || (a === 'projects' && b && c === 'captures' && d && e === 'audio' && !f)) {
+        const capId = a === 'projects' ? d : c;
+        const projId = authoritativeCaptureProjectId({
+          routeProjectId: a === 'projects' ? b : null,
+          queryProjectId: url.searchParams.get('projectId'),
+        });
+        const row = await findOwnedCapture(capId, projId);
+        const absAudio = capturePath(row);
+        requireValue(absAudio && existsSync(absAudio), 'That recording file is gone.', 404);
+        const dl = url.searchParams.get('download') === '1' ? row.id + (row.audioExt || '.webm') : null;
+        return file(req, res, absAudio, row.audioMime || 'audio/webm', dl);
+      }
       if (a === 'projects' && b && !c) {
         const p = await project(b);
         return json(await view(p, await timeline(p)));
@@ -900,12 +1385,33 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
         return json({ ...result, applied: true, pending: true, timelineChanged: result.applied });
       return json(result);
     }
-    if (a === 'voice' && ['slice','upload'].includes(b) && !c) {
+    if (a === 'voice' && b === 'upload' && !c) {
+      return json(await uploadBrowserVoice(input));
+    }
+    if (a === 'voice' && b === 'slice' && !c) {
       const session = sessions.get(input.sessionId);
       const samples = session && { samples:[...session.samples] };
-      const got = await voiceWindow(input,b === 'upload',config,now(),samples,capture);
+      const got = await voiceWindow(input,false,config,now(),samples,capture);
       if (input.mode === 'hold' && got.segments.length) got.segments[0].startWallMs = input.startWallMs;
       return json(await autocapture(input,got,samples));
+    }
+    if ((a === 'voice' && b === 'captures' && c && d === 'retry' && !e) || (a === 'projects' && b && c === 'captures' && d && e === 'retry' && !f)) {
+      const capId = a === 'projects' ? d : c;
+      const projId = authoritativeCaptureProjectId({
+        routeProjectId: a === 'projects' ? b : null,
+        bodyProjectId: input?.projectId,
+        queryProjectId: url.searchParams.get('projectId'),
+      });
+      return json(await retrySavedAudio(capId, projId));
+    }
+    if ((a === 'voice' && b === 'captures' && c && d === 'delete' && !e) || (a === 'projects' && b && c === 'captures' && d && e === 'delete' && !f)) {
+      const capId = a === 'projects' ? d : c;
+      const projId = authoritativeCaptureProjectId({
+        routeProjectId: a === 'projects' ? b : null,
+        bodyProjectId: input?.projectId,
+        queryProjectId: url.searchParams.get('projectId'),
+      });
+      return json(await deleteSavedAudio(capId, input, projId));
     }
     if (a === 'autocapture' && b === 'run' && !c) return json(await autocapture(input));
     if (a === 'autocapture' && b === 'retry' && !c) return json(await retryCapture(input));

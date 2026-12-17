@@ -18,11 +18,13 @@ export function loadConfig(base = root, override = process.env.CONTENTOS_LOCAL) 
   const file = override || existsSync(path) ? path : alt;
   const personal = join(base, 'contentos.config.json');
   const existing = override || existsSync(file);
+  const activeFile = existing ? file : existsSync(personal) ? personal : null;
   const raw = existing ? readJSON(file) : existsSync(personal) ? readJSON(personal) : {};
   // An existing operator keeps all private adapters. Only reminders can be added separately.
   if (!override && existing && existsSync(personal) && !raw.nudge) raw.nudge = readJSON(personal).nudge;
   if (!raw || Array.isArray(raw) || typeof raw !== 'object') throw Error('Invalid overlay');
   const c = { ...structuredClone(defaults), ...raw };
+  if (raw.artifacts === null) delete c.artifacts;
   for (const k of ['operator', 'server', 'tools'])
     if (raw[k] && typeof raw[k] === 'object' && !Array.isArray(raw[k])) c[k] = { ...defaults[k], ...raw[k] };
   new Intl.DateTimeFormat('en-US',{timeZone:c.operator.timeZone});
@@ -56,6 +58,10 @@ export function loadConfig(base = root, override = process.env.CONTENTOS_LOCAL) 
     return b;
   });
   if (new Set(c.cards.map((b) => b.id)).size !== c.cards.length) throw Error('Duplicate brand id');
+  Object.defineProperties(c, {
+    _configFile: { value: activeFile, enumerable: false, configurable: true },
+    _configBase: { value: base, enumerable: false, configurable: true },
+  });
   return c;
 }
 export function display(c) {

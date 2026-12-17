@@ -38,6 +38,8 @@ Every record has `contract: "video-v2"`, `kind`, the full inbox ID as `item`, an
 
 Both comparisons require `blind: true`, `unresolvedSplit: false`, `criticalVeto: false`, `strongestSha256` and a nonempty `pairs` array. Each pair identifies `reviewer`, `opponent`, `opponentSha256`, `subjectSha256` (encode or payload), `criticalVeto: false` and both picks. A win has `ab: "A"` and `ba: "B"`. Reversed picks lose. Two `neither` picks also lose. A split, veto, duplicate reviewer/rival or missing order holds the item. Require two distinct non-writer reviewers, at least 60% strict wins and a majority against the strongest rival.
 
+For videos, a matching `BLIND-COUNCIL-VERDICT.json` can list specific problems in `blockingIssues`, an array of strings. Pin its `sha256` to the upload original. ContentOS GUI shows those notes in review and Publish. They cannot replace any of the three receipts. Changing the notes invalidates an open draft confirmation.
+
 Each cut pair also records `framesReceived`, `continuous: true`, `audioOn: true`, `omissions: 0` and a `calibration` object with `samePicture: true`, the alternate `mutedSha256`, `ab: "A"` and `ba: "B"` for a successful sound check. See the fictional fixture in [inbox.test.js](../tests/inbox.test.js). The approval signature covers the contract, receipt digests, payload and both media hashes.
 
 ## Facebook posts
@@ -56,5 +58,11 @@ The Desk and Watch wait five seconds. Undo cancels before saving. The decision i
 On approval, YouTube receives a Private video, Facebook Video receives an unpublished draft and TikTok receives an inbox upload. To choose one destination, approve without sending in Publish, then select a draft. YouTube starts on Unlisted and also offers Private. A public upload is separate and needs three confirmations on the same approved cut and account. Existing drafts never become public through this action.
 
 For Page photos and text, choose the approval setting in Accounts and enable it for the connected Page. Draft / Hold is selected by default. Auto-schedule reserves a slot at least 15 minutes ahead and spaces posts by 15 minutes. Cancel up to one minute before the slot. Draft / Hold saves an unpublished draft. Both choices persist across restarts. Changing the mode or disconnecting clears the opt-in. Immediate public posting always requires three confirmations.
+
+## Saving an unfinished video
+
+From Publish on the host computer, choose Unlisted or Private and use **Post Unlisted draft anyway** or **Post Private draft anyway**. Review the destination and unfinished checks, then confirm once. Anyone with an Unlisted link can watch. Subscriber notifications stay off. A hold can stay in place. Approval, public posting, scheduling and the other destinations stay locked. A sent-back or already posted cut is ineligible.
+
+The client requests a single-use confirmation from `POST /api/publish/check` with `overrideIncomplete: true`, `visibility`, `sha256`, `packageSignature` and the exact `missing` list alongside the video and destination. It sends the same fields with `consent: true` and `confirmToken` to `POST /api/publish`. The private `draft_overrides` table records the owner confirmation and skipped checks against the upload job. This leaves the review decision and evidence untouched.
 
 Provider references include the [Meta v25 Page API](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/page.py), [photo options](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/photo.py), [YouTube video fields](https://developers.google.com/youtube/v3/docs/videos) and [thumbnail upload](https://developers.google.com/youtube/v3/docs/thumbnails/set).

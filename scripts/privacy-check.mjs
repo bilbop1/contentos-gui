@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isMain } from '../server/entrypoint.mjs';
 
 const rules = {
   path: /(?:^|[^a-z0-9_\\])[a-z]:[\\/]|[\\/](?:users|volumes)[\\/]/im,
@@ -81,7 +82,7 @@ export function scan(cwd = process.cwd(), denyFile = join(cwd, 'local/denylist.t
   }
   return { files: files.length, blockedTerms: deny.length, issues };
 }
-if (import.meta.main) {
+if (isMain(import.meta.url)) {
   const report = scan();
   console.log(JSON.stringify(report));
   if (report.issues.length) process.exitCode = 1;

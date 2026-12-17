@@ -1,3 +1,5 @@
+import { issueLine } from '../studio/ui.mjs';
+
 // Plain-talk guard. Everything the desk says to its owner should read like a producer talking
 // to a teammate, never like a status report from a pipeline. This module names the internal
 // phrases that are not allowed to reach the owner and finds them in an inbox or in a raw
@@ -86,6 +88,7 @@ export function ownerLines(inbox) {
     });
     push(at + '.blocked', i.blocked);
     (i.package?.missing ?? []).forEach((line,k)=>push(at+'.package.missing['+k+']',line));
+    (i.package?.issues ?? []).forEach((line,k)=>push(at+'.package.issues['+k+']',issueLine(line)));
     (i.drafts ?? []).forEach((d,k)=>push(at+'.drafts['+k+'].label',d.label));
     push(at + '.receipt', i.receipt);
     push(at + '.verdict', i.verdict);

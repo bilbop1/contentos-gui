@@ -34,7 +34,7 @@ function poster(s, m) {
   return m.strip ? '/api/thumb/' + m.id + '/0' : null;
 }
 
-export function inbox({ index, state, events, cuts, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
+export function inbox({ index, state, events, cuts, archived = null, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
   const {day,label,ct} = calendarFormat(timeZone);
   const decided = decisionsFor(events);
   const verticals = new Map(index.verticals.map((v) => [v.id, { ...v, owner: 0, total: 0 }]));
@@ -51,8 +51,32 @@ export function inbox({ index, state, events, cuts, now = Date.now(), collisionM
     return verticals.get(id);
   };
   const items = [];
+  function isArchivedEntry(item, archived) {
+    if (item.cut?.state === 'archived') return true;
+    if (!archived) return false;
+    const ids = [item.id, ...(item._legacyIds ?? [])];
+    if (archived instanceof Map) {
+      for (const cid of ids) {
+        if (!archived.has(cid)) continue;
+        const pinned = archived.get(cid);
+        if (pinned != null) {
+          if (item.hash && pinned === item.hash) return true;
+          continue;
+        }
+        if (!item.hash) return true;
+        const changed = item.cut?.history?.some((r) => r.sha256 && r.sha256 !== item.hash);
+        if (!changed) return true;
+      }
+      return false;
+    }
+    return ids.some((cid) => archived.has(cid));
+  }
   function add(item) {
-    const d = decided.get(item.id);
+    const d =
+      decided.get(item.id) ??
+      (item._legacyIds ?? [])
+        .map((cid) => decided.get(cid))
+        .find((row) => row?.latest && (!item.hash || !row.latest.hash || row.latest.hash === item.hash));
     const latest = d?.latest;
     const hashes = new Set([item.hash, ...(item.takes ?? []).map((t) => t.hash)].filter(Boolean));
     const live = latest && !latest.revoked && (!hashes.size || !latest.hash || hashes.has(latest.hash)) ? latest : null;
@@ -67,12 +91,25 @@ export function inbox({ index, state, events, cuts, now = Date.now(), collisionM
     ].sort((a, b) => a.seconds - b.seconds);
     cuts?.decorate(item, now, live?.hash);
     applyPackage(item,live);
+    if (isArchivedEntry(item, archived)) {
+      item.archived = true;
+      item.owner = false;
+    }
     const v = lane(item.vertical);
     v.total++;
-    if (item.owner && !item.decision) v.owner++;
+    if (item.owner && !item.decision && !item.archived) v.owner++;
     items.push(item);
   }
-  for (const it of index.items) add({ ...it, source: 'artifact' });
+  for (const it of index.items) {
+    const copy = { ...it, source: 'artifact' };
+    if (it._watched || it._legacyIds?.length) {
+      Object.defineProperties(copy, {
+        _watched: { value: !!it._watched },
+        _legacyIds: { value: it._legacyIds ?? [] },
+      });
+    }
+    add(copy);
+  }
 
   // Same-handle clashes across brands and teasers before their master are owner calls.
   const plan = pipeline(state, collisionMinutes);
@@ -204,7 +241,7 @@ export function inbox({ index, state, events, cuts, now = Date.now(), collisionM
     verticals: order.filter((v) => v.total || v.local),
     items,
     agents,
-    owner: items.filter((i) => i.owner && !i.decision).length,
+    owner: items.filter((i) => i.owner && !i.decision && !i.archived).length,
     complete: index.available,
     week: {
       dated: dated.length,

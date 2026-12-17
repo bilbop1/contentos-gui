@@ -385,6 +385,8 @@ test('unapproved, gate-held, misaddressed and unconfirmed posts are refused befo
   // A gate hold cannot be approved and cannot be published.
   await c.decide('held', 'approve', 409);
   assert.deepEqual(await said('held', { mode: 'live' }), [409, 'Operator Gate rule 1 blocks approval.']);
+  assert.equal((await publish('held',{mode:'live',overrideIncomplete:true,visibility:'public'}))[0],409);
+  assert.equal(mock.log.length,0);
   // A failing gate rule holds the post even when someone approved it.
   await c.decide('gatefail','approve',409);
   assert.deepEqual(await said('gatefail'), [409, 'Resolve No engagement bait']);

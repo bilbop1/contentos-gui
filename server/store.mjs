@@ -114,7 +114,24 @@ export function store(root, cards = []) {
   );
   if (!db.prepare("PRAGMA table_info(decisions)").all().some(c=>c.name==='packageHash')) db.exec('ALTER TABLE decisions ADD COLUMN packageHash TEXT');
   db.exec('CREATE TABLE IF NOT EXISTS local_channels(id TEXT PRIMARY KEY,label TEXT UNIQUE COLLATE NOCASE)');
+  db.exec('CREATE TABLE IF NOT EXISTS archived_items(item TEXT PRIMARY KEY, at INTEGER NOT NULL, sha256 TEXT)');
+  if (!db.prepare('PRAGMA table_info(archived_items)').all().some((c) => c.name === 'sha256'))
+    db.exec('ALTER TABLE archived_items ADD COLUMN sha256 TEXT');
   const cuts = cutLedger(db);
+  const archived = () =>
+    new Map(db.prepare('SELECT item, sha256 FROM archived_items').all().map((r) => [r.item, r.sha256 ?? null]));
+  const archive = (item, flag, at, video, sha256 = video?.hash ?? null) =>
+    atomic(() => {
+      if (flag) {
+        db.prepare('INSERT OR REPLACE INTO archived_items(item, at, sha256) VALUES(?,?,?)').run(item, at, sha256 ?? null);
+        if (video?.hash) cuts.record(video, 'archived', 'Hidden from the desk', 'owner', at);
+      } else {
+        db.prepare('DELETE FROM archived_items WHERE item=?').run(item);
+        for (const alias of video?._legacyIds ?? []) db.prepare('DELETE FROM archived_items WHERE item=?').run(alias);
+        if (video?.hash) cuts.unarchive(video, 'owner', at);
+      }
+      return { item, archived: !!flag, at };
+    });
   const decisions = () => db.prepare('SELECT * FROM decisions ORDER BY seq').all();
   const latest = (item) =>
     db
@@ -190,6 +207,8 @@ export function store(root, cards = []) {
     addChannel:(id,label)=>db.prepare('INSERT OR IGNORE INTO local_channels VALUES(?,?)').run(id,label).changes,
     decisions,
     cuts,
+    archived,
+    archive,
     decide,
     revert,
     close: () => db.close(),

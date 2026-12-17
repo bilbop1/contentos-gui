@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readSync, closeSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { readJSON } from '../server/config.mjs';
+import { isMain, requireNode24 } from '../server/entrypoint.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -65,6 +66,8 @@ const EXPORT_VIDEO_RE = /\.(mp4|mov|mkv|webm)$/i;
 const MEDIA_FILE_RE = /\.(mov|mp4|mkv|webm|jpeg|jpg|png)$/i;
 const EXPORT_SUBDIRS = new Set(['exports', 'renders', 'output']);
 
+const EXCLUDED_SESSION_FILES = new Set(['oauth_creds.json', 'settings.json', 'chatpreferences.json']);
+
 // Broad case-insensitive substring exclusion for credential, secret, auth, and DB files.
 const SECRET_FILE_RE =
   /(?:cred|creds|credential|oauth|token|secret|auth|cookie|apikey|api_key|password|passwd|private|account|settings\.json|\.env)|\.(?:pem|key|p12|pfx|sqlite\w*|db|bin)$/i;
@@ -73,8 +76,10 @@ const SECRET_FILE_RE =
 const TRANSCRIPT_FILE_RE =
   /\.(?:jsonl|ndjson)$|^(?:transcript(?:_full)?|conversation|history)\.json$|^(?:session|conversation|transcript)[-_][0-9a-f][-_0-9a-f]*\.json$/i;
 
-const TOKEN_REDACT_RE =
-  /\b(?:sk[-][A-Za-z0-9_-]{8,}|AI[Z]a[A-Za-z0-9_-]{10,}|gh[pousr][_][A-Za-z0-9]{10,}|github[_]pat[_][A-Za-z0-9_]{10,}|ya29\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)*)\b|Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const TOKEN_PATTERN_SRC =
+  '\\b(?:sk[-_][A-Za-z0-9_-]{8,}|AI[Z]a[A-Za-z0-9_-]{10,}|gh[pousr][_][A-Za-z0-9]{10,}|github[_]pat[_][A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9_-]{8,}|ya29\\.[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{10,}(?:\\.[A-Za-z0-9_-]+)*)\\b|Bearer\\s+[A-Za-z0-9._~+/=-]{8,}';
+const TOKEN_REDACT_RE = new RegExp(TOKEN_PATTERN_SRC, 'gi');
+const TOKEN_DETECT_RE = new RegExp(TOKEN_PATTERN_SRC, 'i');
 
 const SECRET_LINE_RE =
   /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:api[ _-]?key|access[ _-]?token|password|passwd|client[ _-]?secret)\b\s*[:=]\s*\S{4,}/i;
@@ -92,6 +97,13 @@ const run = (cmd, ...args) => {
   }
 };
 
+// Normalize Windows drive roots where shell quote-escaping leaves a trailing quote or bare drive letter.
+export function normalizeRoot(raw) {
+  let s = String(raw ?? '').trim().replace(/^"+|"+$/g, '');
+  if (/^[A-Za-z]:$/.test(s)) s += '\\';
+  return resolve(s);
+}
+
 function safeStat(path) {
   try {
     return statSync(path);
@@ -100,9 +112,18 @@ function safeStat(path) {
   }
 }
 
-function normalizeStem(fileName) {
-  const base = basename(fileName, extname(fileName)).toLowerCase();
-  return base.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const stemTokens = (fileName) =>
+  basename(fileName, extname(fileName))
+    .trim()
+    .toLowerCase()
+    .replace(/[-_\s]+/g, '-');
+
+// Exact stem or '-', '_', or whitespace boundary match only (never prefix-collide alpha with alphabet-final).
+export function exportMatchesProject(exportName, projectName) {
+  const p = stemTokens(projectName);
+  const e = stemTokens(exportName);
+  if (!p || !e) return false;
+  return e === p || e.startsWith(p + '-');
 }
 
 function listFolderExports(dir, entries) {
@@ -112,7 +133,7 @@ function listFolderExports(dir, entries) {
     if (!st || !st.isFile()) return;
     found.push({
       file: fullPath,
-      stem: normalizeStem(name),
+      name,
       mtime: st.mtime.toISOString(),
       sizeBytes: st.size,
       mtimeMs: st.mtimeMs,
@@ -136,20 +157,11 @@ function listFolderExports(dir, entries) {
   return found;
 }
 
-function pickExportForProject(projectName, projectKind, folderExports, totalProjectsInDir) {
-  if (!folderExports.length) return null;
-  const stem = projectKind === 'capcut' ? '' : normalizeStem(projectName);
-  if (stem) {
-    const matched = folderExports.find(
-      (exp) => exp.stem === stem || exp.stem.startsWith(stem + '-'),
-    );
-    if (matched) return { file: matched.file, mtime: matched.mtime, sizeBytes: matched.sizeBytes };
-  }
-  if (totalProjectsInDir === 1) {
-    const newest = folderExports[0];
-    return { file: newest.file, mtime: newest.mtime, sizeBytes: newest.sizeBytes };
-  }
-  return null;
+export function pickExportForProject(projectName, projectKind, folderExports) {
+  if (!Array.isArray(folderExports) || !folderExports.length) return null;
+  if (projectKind === 'capcut') return null;
+  const matched = folderExports.find((exp) => exportMatchesProject(exp.name ?? basename(exp.file), projectName));
+  return matched ? { file: matched.file, mtime: matched.mtime, sizeBytes: matched.sizeBytes } : null;
 }
 
 function readTailChunk(filePath, maxBytes = 32768) {
@@ -182,6 +194,13 @@ function cleanSnippet(text) {
   return compact.length > 200 ? compact.slice(0, 197).trimEnd() + '...' : compact;
 }
 
+function cleanProjectPath(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || SECRET_LINE_RE.test(trimmed) || TOKEN_DETECT_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
 function extractSessionMeta(filePath) {
   const chunk = readTailChunk(filePath, 32768);
   if (!chunk) return { projectPath: null, snippets: [] };
@@ -196,8 +215,8 @@ function extractSessionMeta(filePath) {
       continue;
     }
     if (!obj || typeof obj !== 'object') continue;
-    const candidatePath = obj.cwd || obj.projectPath || obj.workspace || obj.payload?.cwd;
-    if (typeof candidatePath === 'string' && candidatePath.trim()) projectPath = candidatePath.trim();
+    const candidatePath = cleanProjectPath(obj.cwd || obj.projectPath || obj.workspace || obj.payload?.cwd);
+    if (candidatePath) projectPath = candidatePath;
     const role = obj.role || obj.type || obj.payload?.role || obj.message?.role;
     if (role === 'user' || role === 'human') {
       const content = obj.content ?? obj.text ?? obj.message?.content ?? obj.payload?.content ?? obj.payload?.text;
@@ -216,12 +235,55 @@ function extractSessionMeta(filePath) {
   return { projectPath, snippets: snippets.slice(-2) };
 }
 
-function scanSessions(homeDir = homedir()) {
+function extractHistoryEntries(filePath, sourceId) {
+  const lower = basename(filePath).toLowerCase();
+  if (EXCLUDED_SESSION_FILES.has(lower) || SECRET_FILE_RE.test(lower)) return [];
+  const st = safeStat(filePath);
+  if (!st || !st.isFile() || st.size === 0 || st.size > 20 * 1024 * 1024) return [];
+  const chunk = readTailChunk(filePath, 65536);
+  if (!chunk) return [];
+  const byProject = new Map();
+  for (const line of chunk.split(/\r?\n/).slice(-500)) {
+    if (!line.trim() || SECRET_LINE_RE.test(line)) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== 'object') continue;
+    const proj = cleanProjectPath(obj.project ?? obj.cwd ?? obj.projectPath ?? obj.workspace);
+    const rawPrompt = obj.display ?? obj.prompt ?? obj.text ?? obj.content;
+    const snippet = typeof rawPrompt === 'string' ? cleanSnippet(rawPrompt) : '';
+    if (!proj && !snippet) continue;
+    const key = proj || '__unscoped__';
+    const ts = Number.isFinite(obj.timestamp) && obj.timestamp > 0 ? obj.timestamp : st.mtimeMs;
+    const prev = byProject.get(key) ?? { projectPath: proj, mtimeMs: ts, snippets: [] };
+    if (ts > prev.mtimeMs) prev.mtimeMs = ts;
+    if (snippet) prev.snippets.push(snippet);
+    byProject.set(key, prev);
+  }
+  return [...byProject.values()]
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, 4)
+    .map((entry) => ({
+      source: sourceId,
+      updatedAt: new Date(entry.mtimeMs).toISOString(),
+      projectPath: entry.projectPath,
+      snippets: entry.snippets.slice(-2),
+    }));
+}
+
+export function scanSessions(homeDir = homedir()) {
   const sources = [
     { id: 'claude-code', dir: join(homeDir, '.claude', 'projects') },
     { id: 'codex', dir: join(homeDir, '.codex', 'sessions') },
     { id: 'gemini', dir: join(homeDir, '.gemini') },
     { id: 't3', dir: join(homeDir, '.t3') },
+  ];
+  const historyFiles = [
+    { id: 'claude-code', file: join(homeDir, '.claude', 'history.jsonl') },
+    { id: 'codex', file: join(homeDir, '.codex', 'history.jsonl') },
   ];
   const results = [];
   for (const src of sources) {
@@ -237,10 +299,11 @@ function scanSessions(homeDir = homedir()) {
       }
       for (const r of rows) {
         if (candidates.length >= MAX_SESSION_CANDIDATES) break;
-        if (SECRET_FILE_RE.test(r.name)) continue;
+        const lower = r.name.toLowerCase();
+        if (EXCLUDED_SESSION_FILES.has(lower) || SECRET_FILE_RE.test(r.name)) continue;
         const full = join(dir, r.name);
         if (r.isDirectory()) {
-          if (SKIP_DIRS.has(r.name.toLowerCase())) continue;
+          if (SKIP_DIRS.has(lower)) continue;
           walk(full, depth + 1);
         } else if (r.isFile() && TRANSCRIPT_FILE_RE.test(r.name)) {
           const st = safeStat(full);
@@ -259,6 +322,18 @@ function scanSessions(homeDir = homedir()) {
         projectPath: meta.projectPath,
         snippets: meta.snippets,
       });
+    }
+  }
+  for (const h of historyFiles) {
+    for (const entry of extractHistoryEntries(h.file, h.id)) {
+      const existing = entry.projectPath
+        ? results.find((r) => r.source === entry.source && r.projectPath === entry.projectPath)
+        : null;
+      if (existing) {
+        if (!existing.snippets.length && entry.snippets.length) existing.snippets = entry.snippets;
+      } else {
+        results.push(entry);
+      }
     }
   }
   results.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
@@ -349,7 +424,7 @@ export function discover({
     if (dirEditCandidates.length) {
       const folderExports = listFolderExports(dir, rows);
       for (const item of dirEditCandidates) {
-        const matched = pickExportForProject(item.name, item.kind, folderExports, dirEditCandidates.length);
+        const matched = pickExportForProject(item.name, item.kind, folderExports);
         report.editProjects.push({
           dir,
           file: item.full,
@@ -414,7 +489,7 @@ export function discover({
     }
   }
 
-  for (const dir of roots) visit(resolve(dir), 0);
+  for (const dir of roots) visit(normalizeRoot(dir), 0);
   report.editProjects.sort((a, b) => Date.parse(b.mtime) - Date.parse(a.mtime));
   return report;
 }
@@ -432,7 +507,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--roots') {
-      while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) roots.push(argv[++i]);
+      while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) roots.push(normalizeRoot(argv[++i]));
     } else if (arg === '--depth') {
       const next = Number(argv[++i]);
       if (!Number.isInteger(next) || next < 0) throw Error('Provide a non-negative integer for --depth');
@@ -444,7 +519,7 @@ export function parseArgs(argv) {
     } else if (arg === '--dir') {
       const next = argv[++i];
       if (!next) throw Error('Provide a directory path for --dir');
-      outDir = resolve(next);
+      outDir = normalizeRoot(next);
     } else {
       throw Error('Unknown option: ' + arg);
     }
@@ -455,7 +530,8 @@ export function parseArgs(argv) {
   return { roots, maxDepth, probe, sessions, outDir };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
+  requireNode24();
   const opts = parseArgs(process.argv.slice(2));
   const report = discover(opts);
   const localDir = join(opts.outDir, 'local');

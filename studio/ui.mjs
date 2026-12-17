@@ -94,13 +94,22 @@ export const verbs = { approve: 'Approved', fix: 'Fix sent', hold: 'On hold' };
 // recommendation itself and Enter always triggers it. A, R and H stay direct shortcuts.
 const plain = { approve: 'Approve', fix: 'Send fix', hold: 'Hold' };
 const keys = { approve: 'A', fix: 'R', hold: 'H' };
+// Keep the original verdict unchanged for the upload record.
+export const issueLine = line => line.replace(/\bboth[- ]orders? (review|comparison|test)\b/gi,'$1 in both viewing orders');
+export function checklist(i) {
+  const lines = [...new Set([...(i.package?.issues ?? []), i.cut?.blocked && i.cut.reason,
+    i.blocked, ...(i.package?.missing ?? [])].filter(Boolean))];
+  return lines.length ? '<ul class="package-list">'+lines.map(line=>'<li>'+h(issueLine(line))+'</li>').join('')+'</ul>' : '';
+}
+export const publishLink = i => i.kind === 'video'
+  ? `<a class="btn" href="/edit?tab=publish#${h(encodeURIComponent(i.projectId || 'item-'+i.id))}">Open Publish</a>` : '';
 export function plan(i) {
+  if (i.blocked) return {act:null,label:i.status?.label || 'Still cooking',others:[]};
   const rec = i.recommendation;
-  let act = ['approve', 'fix', 'hold'].includes(rec?.action) ? rec.action : 'approve';
-  if (act === 'approve' && i.blocked) act = 'hold';
+  const act = ['approve', 'fix', 'hold'].includes(rec?.action) ? rec.action : 'approve';
   const label = act === rec?.action && rec.label ? rec.label : plain[act];
   const others = ['approve', 'fix', 'hold']
-    .filter((a) => a !== act && !(a === 'approve' && i.blocked))
+    .filter((a) => a !== act)
     .map((a) => ({ act: a, label: a === 'fix' ? 'Fix' : plain[a], key: keys[a], icon: a === 'approve' ? 'check' : a }));
   const skipped = i.ifSkipped ?? (i.owner ? 'It stays right here until you get to it.' : 'Nothing changes. The agents keep going.');
   return { act, label, icon: act === 'approve' ? 'check' : act, note: act === rec?.action ? rec.note : undefined, others, skipped };

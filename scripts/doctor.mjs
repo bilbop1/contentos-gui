@@ -1,25 +1,57 @@
 import { loadConfig } from '../server/config.mjs';
 import { harness, which } from '../server/harness.mjs';
+import { isMain, requireNode24 } from '../server/entrypoint.mjs';
+import { probeTranscriber } from '../server/voice-window.mjs';
 import { statSync } from 'node:fs';
 
+const ffmpegHint = () =>
+  process.platform === 'win32'
+    ? 'Install FFmpeg (e.g. winget install Gyan.FFmpeg) and reopen your shell.'
+    : process.platform === 'darwin'
+      ? 'Install FFmpeg (e.g. brew install ffmpeg).'
+      : 'Install FFmpeg with your package manager (e.g. sudo apt install ffmpeg).';
+
 export function report(s, c) {
-  console.log('ContentOS GUI at http://127.0.0.1:' + c.server.port + '/');
+  const port = Number(process.env.PORT ?? c.server.port);
+  console.log('Node.js ' + process.version + ' (OK)');
+  console.log('ContentOS GUI at http://127.0.0.1:' + port + '/');
   console.log('T3 Code ' + (s.t3 ? 'found' : 'not detected'));
   for (const tool of s.clis) console.log(tool.label, !tool.installed ? 'not found' : tool.signedIn === 'ready' ? 'signed in' : tool.signedIn === 'signed_out' ? 'sign in first' : 'installed, sign-in unconfirmed');
   console.log(s.explain);
   for (const option of s.installChoices) console.log('Only with your OK:', option.command, 'then', option.then);
   for (const option of s.signInChoices) console.log('Sign in with', option.command);
-  if (!c.artifacts && !c.watchFolders?.length) console.log('Add a video folder to watchFolders in contentos.config.json, then restart.');
+  if (!c.artifacts && !c.watchFolders?.length) console.log('Add a video folder to watchFolders in contentos.config.json.');
   for (const f of c.watchFolders ?? []) if (!statSync(f, { throwIfNoEntry: false })?.isDirectory()) console.log('A video folder is missing. Check watchFolders.');
-  for (const tool of ['ffmpeg', 'ffprobe']) if (!which(c.tools[tool]) && !statSync(c.tools[tool], { throwIfNoEntry: false })?.isFile()) console.log('Video tools need ' + tool + ' on this computer.');
+  let missingVideoTool = false;
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    if (!which(c.tools[tool]) && !statSync(c.tools[tool], { throwIfNoEntry: false })?.isFile()) {
+      console.log('Video tools need ' + tool + ' on this computer.');
+      missingVideoTool = true;
+    }
+  }
+  if (missingVideoTool) console.log('Install hint: ' + ffmpegHint());
+  if (s.transcriber) {
+    if (s.transcriber.ready) {
+      console.log('Voice-to-text: ready (' + s.transcriber.mode + ')');
+    } else {
+      console.log('Voice-to-text: not ready (' + s.transcriber.reason + ')');
+      if (s.transcriber.installHint) console.log('Install hint: ' + s.transcriber.installHint);
+    }
+  }
 }
-if (import.meta.main) {
+if (isMain(import.meta.url)) {
+  requireNode24();
   const c = loadConfig(process.cwd());
+  const port = Number(process.env.PORT ?? c.server.port);
   let status;
   try {
-    const r = await fetch('http://127.0.0.1:' + c.server.port + '/api/setup/status', { redirect: 'error', signal: AbortSignal.timeout(12000) });
+    const r = await fetch('http://127.0.0.1:' + port + '/api/setup/status', { redirect: 'error', signal: AbortSignal.timeout(12000) });
     if (r.ok) status = await r.json();
   } catch {}
   if (!status) console.log('The server did not answer. Checking this folder directly.');
-  report(status ?? await harness(c).status(), c);
+  if (!status) {
+    const [h, transcriber] = await Promise.all([harness(c).status(), probeTranscriber(c)]);
+    status = { ...h, transcriber };
+  }
+  report(status, c);
 }

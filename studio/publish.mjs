@@ -1,5 +1,5 @@
 import { stamp, historyOf } from './cuts.mjs';
-import { h, api, icon, ct } from './ui.mjs';
+import { h, api, icon, ct, checklist } from './ui.mjs';
 import { scopeUrl } from './channels.mjs';
 
 const names = { youtube:'YouTube', facebook:'Facebook Page', tiktok:'TikTok' };
@@ -144,15 +144,40 @@ function statusFor(item, rows) {
       pill('Not uploaded yet — 0 drafts or posts sent for this cut'));
 }
 
+function draftDialog(root, item, checked, send, cancel) {
+  const dialog = root.ownerDocument.createElement('dialog');
+  dialog.className = 'public-confirm';
+  dialog.setAttribute('aria-label','Confirm draft');
+  dialog.innerHTML = `<h2>${h(checked.title)}</h2><p>YouTube · ${h(checked.account || checked.channel)}</p>
+    <p>This video still has unfinished checks:</p>${checklist(item)}
+    <p>It will upload as <b>${h(checked.visibility)}</b> (not public, no subscriber notifications).</p>
+    <button class="btn" autofocus>Cancel</button>
+    <button class="btn" data-confirm-draft>Post ${h(checked.visibility)} draft</button>`;
+  root.append(dialog);
+  const back = dialog.querySelector('[autofocus]');
+  back.onclick = dialog.oncancel = dialog.onclose = () => {
+    if (!dialog.isConnected) return;
+    dialog.remove();
+    cancel();
+  };
+  dialog.querySelector('[data-confirm-draft]').onclick = e => {
+    if (!dialog.isConnected || !dialog.open || e.detail > 1) return;
+    dialog.remove();
+    send(checked.confirmToken);
+  };
+  dialog.showModal();
+  back.focus();
+}
+
 export async function publishPanel(root, item, s) {
   const request = root.currentRequest = Symbol();
   root.oninput = null;
   if (!item) {root.textContent = 'Add this clip to a channel before uploading.';return;}
   const q = css => root.querySelector(css);
   const accountUrl = scopeUrl(item.vertical)+'#/channels';
-  const missing = [...new Set([item.cut?.blocked && item.cut.reason,item.blocked,...(item.package?.missing || [])].filter(Boolean))];
-  const blocked = item.cut?.blocked || missing.length || !item.package?.ready || item.cut?.state==='posted';
-  const reason = missing.length ? '<strong>Not ready to upload yet</strong><ul>'+missing.map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>' :
+  const missing = checklist(item);
+  const blocked = item.cut?.blocked || missing || !item.package?.ready || item.cut?.state==='posted';
+  const reason = missing ? '<strong>Unfinished checks</strong>'+missing :
     blocked && item.cut?.state!=='posted' ? '<p>Finish the upload details first.</p>' : '';
   root.innerHTML = `<div data-status role="status">Checking upload history…</div>
     <div data-info>${stamp(item)}${reason}${historyOf(item)}</div>
@@ -190,6 +215,7 @@ export async function publishPanel(root, item, s) {
       <div data-readiness></div>
       ${canApprove ? '<button class="btn" data-approve>Approve this cut without sending</button>' : ''}
       <button class="btn primary" data-check disabled>Post draft (Unlisted)</button>
+      <button class="btn" data-override hidden disabled></button>
       <div data-result role="status"></div>
       <details data-public hidden><summary>Public posting</summary>
         <p>Everyone will be able to see this upload. Requires three confirmations.</p>
@@ -209,6 +235,10 @@ export async function publishPanel(root, item, s) {
     privacy.value = saved.privacy || 'unlisted';
     const target = () => c.platforms.find(p=>p.platform===platform.value);
     const draft = q('[data-check]'), danger = q('[data-live]'), result = q('[data-result]');
+    const anyway = q('[data-override]');
+    const incomplete = item.kind === 'video' && item.package?.signature && item.master !== null &&
+      !item.cut?.rejected && !['posted','rejected'].includes(item.cut?.state) &&
+      (item.package.ready === false || ['working','fixing'].includes(item.cut?.state));
     let busy = false;
     function reset() {
       const p = target();
@@ -218,6 +248,9 @@ export async function publishPanel(root, item, s) {
       platform.disabled = privacy.disabled = busy;
       draft.disabled = danger.disabled = !!unavailable;
       draft.textContent = 'Post draft ('+draftName(p.platform,privacy.value)+')';
+      anyway.hidden = !incomplete || p.platform !== 'youtube' || prior;
+      anyway.disabled = anyway.hidden || !p.connected || !local() || busy || !(item.master || item).stream;
+      anyway.textContent = 'Post '+draftName(p.platform,privacy.value)+' draft anyway';
       q('[data-privacy]').hidden = p.platform !== 'youtube';
       q('[data-fields]').hidden = p.platform === 'tiktok';
       q('[data-public]').hidden = !!unavailable || p.platform === 'tiktok';
@@ -247,12 +280,14 @@ export async function publishPanel(root, item, s) {
         await s.syncCuts();
       } catch(err) {result.textContent=err.message; e.target.disabled=false;}
     };
-    async function upload(live) {
-      if (busy || !current() || (live ? danger : draft).disabled) return;
+    async function upload(live, override=false) {
+      if (busy || !current() || (override ? anyway : live ? danger : draft).disabled) return;
       const p = target();
       const payload = {channel:c.id,platform:p.platform,account:p.account,item:item.id,hash:item.hash,masterHash:item.master?.hash,
         title:q('[name=title]').value,caption:q('[name=caption]').value,mode:live?'live':'draft',
-        draftPrivacy:!live && p.platform==='youtube' ? privacy.value : undefined};
+        ...(override ? {overrideIncomplete:true,visibility:privacy.value,sha256:item.hash,
+          packageSignature:item.package.signature,missing:item.package.missing,cutSeq:item.cut?.seq} :
+          {draftPrivacy:!live && p.platform==='youtube' ? privacy.value : undefined})};
       const progress = live ? 'Publishing (Public)…' : 'Uploading draft ('+draftName(p.platform,privacy.value)+')…';
       busy = true;
       reset();
@@ -266,9 +301,9 @@ export async function publishPanel(root, item, s) {
         result.textContent='';
         banner.innerHTML=pill(progress,live?'warn':'active');
         try {
-          const out = await post('publish/confirm',{...payload,consent:true,confirmToken});
+          const out = await post(override?'publish':'publish/confirm',{...payload,consent:true,confirmToken});
           if (!current()) return;
-          rows.unshift({platform:p.platform,state:out.state,at:out.at,receipt:out.id,mode:live?'live':payload.draftPrivacy || 'draft'});
+          rows.unshift({platform:p.platform,state:out.state,at:out.at,receipt:out.id,mode:live?'live':payload.visibility || payload.draftPrivacy || 'draft'});
           render();
           busy=false;
           reset();
@@ -288,6 +323,10 @@ export async function publishPanel(root, item, s) {
         const checked = await post('publish/check',payload);
         if (!current()) return;
         if (checked.reason) throw Error(checked.reason);
+        if (override) {
+          result.textContent='';
+          return draftDialog(root,item,checked,send,()=>{busy=false;reset();});
+        }
         if (!live) return await send(checked.confirmToken);
         result.textContent='';
         busy=false;
@@ -297,6 +336,7 @@ export async function publishPanel(root, item, s) {
       } catch(err) { fail(err); }
     }
     draft.onclick=()=>upload(false);
+    anyway.onclick=()=>upload(false,true);
     danger.onclick=()=>upload(true);
   } catch {
     if (current()) root.innerHTML = `<p>Couldn’t check uploads. Nothing sent from this screen.</p><a class="btn" href="${h(accountUrl)}">Open Accounts</a>`;

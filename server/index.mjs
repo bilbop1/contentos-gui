@@ -26,6 +26,8 @@ import { createNudge, nudgeComposer, waiting } from './nudge.mjs';
 import { nativeHosts } from './nudge-hosts.mjs';
 import { harness } from './harness.mjs';
 import { editStudio } from './edit.mjs';
+import { MAX_UPLOAD_BYTES, probeTranscriber } from './voice-window.mjs';
+import { isMain, requireNode24 } from './entrypoint.mjs';
 import { randomUUID } from 'node:crypto';
 
 const assets = [
@@ -66,16 +68,20 @@ const assets = [
   'app/ui.js',
 ];
 const types = { html: 'text/html', css: 'text/css', mjs: 'text/javascript', js: 'text/javascript' };
-async function body(req, limit = 2 ** 20) {
-  let n = 0,
-    parts = [];
+async function rawBody(req, limit = MAX_UPLOAD_BYTES) {
+  let n = 0;
+  const parts = [];
   for await (const chunk of req) {
     n += chunk.length;
     requireValue(n <= limit, 'Request too large.', 413);
     parts.push(chunk);
   }
+  return Buffer.concat(parts);
+}
+async function body(req, limit = 2 ** 20) {
+  const buf = await rawBody(req, limit);
   try {
-    return n ? JSON.parse(Buffer.concat(parts)) : {};
+    return buf.length ? JSON.parse(buf) : {};
   } catch {
     requireValue(false, 'Invalid JSON.', 400);
   }
@@ -117,7 +123,7 @@ export function createDesk(
     );
   }
   const cutVersion = index => createHash('sha256').update(JSON.stringify([
-    db.cuts.revision(),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
+    db.cuts.revision(),[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
   ])).digest('hex');
   async function decisions(refresh = false) {
     const row = db.read(),
@@ -129,6 +135,7 @@ export function createDesk(
       rev: row.rev,
       ...inbox({
         cuts: db.cuts,
+        archived: db.archived(),
         index:{...index,verticals:[...index.verticals,...local,...partner.verticals],items:[...index.items,...partner.items]},
         timeZone:config.operator.timeZone,
         state: s,
@@ -214,8 +221,26 @@ export function createDesk(
       "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     );
     try {
-      const local = config.server.host + ':' + server.address().port;
+      const port = server.address().port;
+      const local = config.server.host + ':' + port;
       const { host, origin } = req.headers;
+      const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      const isLocalhost =
+        typeof host === 'string' &&
+        (host.toLowerCase() === 'localhost:' + port || (port === 80 && host.toLowerCase() === 'localhost'));
+      if (loopback && (req.method === 'GET' || req.method === 'HEAD') && origin === undefined && isLocalhost) {
+        const rawUrl = typeof req.url === 'string' ? req.url : '';
+        const badUrl =
+          !rawUrl.startsWith('/') ||
+          rawUrl.includes('//') ||
+          rawUrl.includes('\\') ||
+          /[\x00-\x1f\x7f]/.test(rawUrl);
+        requireValue(!badUrl, 'Invalid request path.', 400);
+        const target = new URL(rawUrl, 'http://' + local);
+        requireValue(target.origin === 'http://' + local, 'Invalid request path.', 400);
+        res.writeHead(307, { Location: target.href });
+        return res.end();
+      }
       const viaServe = hosts.includes(host) && req.headers['x-forwarded-proto'] === 'https';
       const expected = viaServe ? 'https://' + host : 'http://' + local;
       requireValue(
@@ -293,7 +318,8 @@ export function createDesk(
         return json({id:slug,label},201);
       }
       if (kind === 'oauth' || kind === 'publish') {
-        requireValue(path.length > 1,'No such action.',404);
+        requireValue(path.length > 1 || (kind === 'publish' && method === 'POST' &&
+          req.headers['content-type']?.split(';')[0] === 'application/json'),'No such action.',404);
         if (method === 'POST') requireValue(!viaServe && req.headers['content-type']?.split(';')[0] === 'application/json','Use this computer to connect or upload.',403);
         try {
           const value = await videos.handle(path,method,method === 'POST' ? await body(req) : {},expected);
@@ -317,10 +343,46 @@ export function createDesk(
       }
       if (kind === 'edit') return await edit.handle(req, res, { method, path: path.slice(1), url, json,
         localEditor: !viaServe && origin === expected && req.headers['content-type']?.split(';')[0] === 'application/json',
-        body: () => {
-          if (id === 'voice') requireValue(req.headers['content-type']?.split(';')[0] === 'application/json','Use a JSON request.',415);
-          if (id === 'voice' && action === 'slice') requireValue(!viaServe,'Use this computer’s microphone.',403);
-          return body(req,id === 'voice' && action === 'upload' ? 7600000 : undefined);
+        body: async () => {
+          const ct = req.headers['content-type']?.split(';')[0] ?? '';
+          if (id === 'voice' && action === 'upload') {
+            const qid = url.searchParams.get('clientCaptureId');
+            const hid = typeof req.headers['x-client-capture-id'] === 'string' ? req.headers['x-client-capture-id'] : null;
+            const qPartial = url.searchParams.has('partial')
+              ? (url.searchParams.get('partial') === '1' || url.searchParams.get('partial') === 'true')
+              : undefined;
+            if (ct === 'application/json') {
+              const parsed = await body(req, 90 * 1024 * 1024);
+              if (parsed && typeof parsed === 'object') {
+                if (parsed.clientCaptureId === undefined) {
+                  if (qid !== null) parsed.clientCaptureId = qid;
+                  else if (hid !== null) parsed.clientCaptureId = hid;
+                }
+                if (parsed.partial === undefined && qPartial !== undefined) parsed.partial = qPartial;
+              }
+              return parsed;
+            }
+            if (['audio/webm', 'audio/wav', 'audio/wave', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'application/octet-stream'].includes(ct)) {
+              const bytes = await rawBody(req, MAX_UPLOAD_BYTES);
+              return {
+                bytes,
+                projectId: url.searchParams.get('projectId'),
+                sessionId: url.searchParams.get('sessionId'),
+                mode: url.searchParams.get('mode') || 'auto',
+                startWallMs: Number(url.searchParams.get('startWallMs')),
+                endWallMs: Number(url.searchParams.get('endWallMs')),
+                hash: url.searchParams.get('hash') || undefined,
+                clientCaptureId: qid !== null ? qid : (hid !== null ? hid : undefined),
+                partial: qPartial === true,
+              };
+            }
+            requireValue(false, 'Use a JSON or audio request.', 415);
+          }
+          if (id === 'voice' && action === 'slice') {
+            requireValue(ct === 'application/json', 'Use a JSON request.', 415);
+            requireValue(!viaServe, 'Use this computer’s microphone.', 403);
+          }
+          return body(req);
         } });
       if (kind === 'connectors') {
         requireValue(id === 'meta' && path.length === 3, 'Unknown route.', 404);
@@ -331,7 +393,7 @@ export function createDesk(
         return json(...reply);
       }
       if (method === 'GET' || method === 'HEAD') {
-        if (name === 'api/setup/status') return json({ ...await brain.status(), portable: !!config.watchFolders, folders: config.watchFolders?.length ?? 0 });
+        if (name === 'api/setup/status') return json({ ...await brain.status(), transcriber: await probeTranscriber(config), portable: !!config.watchFolders, folders: config.watchFolders?.length ?? 0 });
         if (name === 'api/config') return json(display(config));
         if (name === 'api/inbox') return json(await decisions(url.searchParams.get('refresh') === '1'));
         if (name === 'api/blockers') return json(await needs.list());
@@ -432,11 +494,21 @@ export function createDesk(
         requireValue(false, 'Unknown route.', 404);
       }
       if (kind === 'inbox' && path.length === 3) {
+        if (method === 'POST' && action === 'archive') {
+          requireValue(!viaServe && req.headers['content-type']?.split(';')[0] === 'application/json', 'Use this computer.', 403);
+          const input = await body(req);
+          const item = (await decisions()).items.find((i) => i.id === id);
+          requireValue(item, 'No such item.', 404);
+          const video = item.cut ? item : undefined;
+          const out = db.archive(id, input?.archived !== false, now(), video, item.hash ?? null);
+          return json({ ok: true, ...out });
+        }
         const expected = req.headers['if-match'];
-        requireValue(expected !== undefined, 'Provide the last seen decision.', 428);
         const input = await body(req);
-        const item = (await decisions(input?.action==='approve')).items.find((i) => i.id === id);
+        const item = (await decisions(action==='approve' || input?.action==='approve')).items.find((i) => i.id === id);
         requireValue(item, 'No such item.', 404);
+        if (action==='approve') requireValue(!item.blocked && packageReady(item),'Finish the package before approval.',409);
+        requireValue(expected !== undefined, 'Provide the last seen decision.', 428);
         const video = item.cut ? item : undefined;
         if (method === 'DELETE' && action === 'decision') {
           requireValue(!item.drafts?.some(d=>['saving','scheduled','posted','saved','check','thumbnail'].includes(d.state)),'Check the platform before undoing this approval.',409);
@@ -612,10 +684,32 @@ export function createDesk(
   server.prewarm = shelf.prewarm;
   return server;
 }
-if (import.meta.main) {
+if (isMain(import.meta.url)) {
+  requireNode24();
   const config = loadConfig(process.cwd());
-  const port = Number(process.env.PORT ?? config.server.port);
-  createDesk(undefined, { config, serveHost: process.env.CONTENTOS_SERVE_HOST }).listen(
+  let cliPort;
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--port' && argv[i + 1]) cliPort = Number(argv[++i]);
+    else if (argv[i].startsWith('--port=')) cliPort = Number(argv[i].slice(7));
+  }
+  const port = cliPort ?? Number(process.env.PORT ?? config.server.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error('Choose a valid port between 1 and 65535.');
+    process.exit(1);
+  }
+  const desk = createDesk(undefined, { config, serveHost: process.env.CONTENTOS_SERVE_HOST });
+  desk.on('error', (err) => {
+    if (err?.code === 'EADDRINUSE') {
+      console.error(
+        'Port ' + port + ' is already in use on ' + config.server.host + '. Stop the other copy, or start on another port: node server/index.mjs --port ' + (port + 1),
+      );
+    } else {
+      console.error('Could not start ContentOS GUI: ' + (err?.message || 'unknown error'));
+    }
+    process.exit(1);
+  });
+  desk.listen(
     port,
     config.server.host,
     function () {

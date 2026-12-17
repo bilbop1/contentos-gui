@@ -2,6 +2,9 @@ import { mkdirSync, existsSync, writeFileSync, cpSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { readJSON, loadConfig } from '../server/config.mjs';
 import { store } from '../server/store.mjs';
+import { requireNode24 } from '../server/entrypoint.mjs';
+
+requireNode24();
 
 const found = readJSON('local/discovery.json');
 const {
@@ -28,7 +31,17 @@ const brands = cards.map((b) => {
   write(file, b);
   return file;
 });
-const author = execFileSync('git', ['config', 'user.name'], { encoding: 'utf8', windowsHide: true }).trim();
+let author = '';
+try {
+  author = execFileSync('git', ['config', 'user.name'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+} catch {
+  author = '';
+}
+if (!author) author = label || process.env.USER || process.env.USERNAME || 'Owner';
 writeFileSync(
   'local/denylist.txt',
   [
@@ -40,14 +53,17 @@ writeFileSync(
   ].join('\n') + '\n',
   { flag: 'wx', mode: 0o600 },
 );
-write('local/config.json', {
+const cfg = {
   configVersion: 1,
   operator: { label, author },
   sources,
   brands,
   mediaRoots,
   ...settings,
-});
+};
+// Never inherit defaults.artifacts (sample channels) into a real initialized desk.
+if (!cfg.artifacts && !cfg.watchFolders) cfg.watchFolders = [];
+write('local/config.json', cfg);
 const config = loadConfig();
 store(config.dataDir, config.cards).close();
 console.log('Configured', cards.length, 'brand cards and', sources.length, 'sources');

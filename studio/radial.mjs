@@ -66,7 +66,7 @@ export function createRadial(ctx) {
         label: 'Hold',
         icon: 'hold',
         tone: 'warn',
-        disabled: decided,
+        disabled: decided || !!item.blocked,
       },
       w: {
         dir: 'w',

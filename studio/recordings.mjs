@@ -5,6 +5,28 @@ import {confirmDelete} from './end-recording.mjs';
 const seconds=frames=>(frames/48000).toFixed(2)+'s';
 const id=()=>globalThis.crypto.randomUUID();
 
+export function resampleInt16(fromRate, toRate, onOut) {
+  if (fromRate === toRate) return onOut;
+  const ratio = fromRate / toRate;
+  let pos = 0;
+  let carry = null;
+  return (block) => {
+    if (!block?.length) return;
+    const src = carry ? Int16Array.from([carry, ...block]) : block;
+    const out = [];
+    while (pos < src.length - 1) {
+      const i = Math.floor(pos);
+      const frac = pos - i;
+      const sample = src[i] + (src[i + 1] - src[i]) * frac;
+      out.push(Math.max(-32768, Math.min(32767, Math.round(sample))));
+      pos += ratio;
+    }
+    carry = src[src.length - 1];
+    pos -= src.length - 1;
+    if (out.length) onOut(Int16Array.from(out));
+  };
+}
+
 export async function microphone(win,onBlock,onIssue) {
   const stream=await win.navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,autoGainControl:false}});
   const track=stream.getAudioTracks()[0];
@@ -15,11 +37,15 @@ export async function microphone(win,onBlock,onIssue) {
     if(ctx){ctx.onstatechange=null;ctx.close().catch(()=>{});}
   }
   try {
-    ctx=new win.AudioContext({sampleRate:48000});
-    if(ctx.sampleRate!==48000) throw Error();
+    try {
+      ctx=new win.AudioContext({sampleRate:48000});
+    } catch {
+      ctx=new win.AudioContext();
+    }
+    const deliver=resampleInt16(ctx.sampleRate || 48000,48000,onBlock);
     await ctx.audioWorklet.addModule('/studio/pcm-worklet.mjs');
     node=new win.AudioWorkletNode(ctx,'voice-input');
-    node.port.onmessage=e=>e.data===null ? finish?.() : onBlock(e.data);
+    node.port.onmessage=e=>e.data===null ? finish?.() : deliver(e.data);
     ctx.createMediaStreamSource(stream).connect(node);
     node.connect(ctx.destination); // processor writes silence to the output
     await ctx.resume();
@@ -47,13 +73,14 @@ export function recorder(root,{projectId,pause=()=>{},sync=()=>{},openMic=microp
     <div class="take-live"><i class="rec-dot"></i>${bars}<b data-status>Opening recording…</b><time>0.00s</time></div>
     <button type="button" class="take-wave" aria-label="Move the recording playhead"><svg viewBox="0 0 350 60" preserveAspectRatio="none"><path/></svg><i></i></button>
     <div class="take-buttons"><button class="btn primary" data-record>Record</button><button class="btn" data-audition>Preview</button>
+      <a class="btn" data-export-wav download hidden>Export WAV</a>
       <button class="btn" data-append>Go to end</button><button class="btn" data-undo>Undo take</button></div>
     <audio preload="none"></audio>
     <small data-hint></small>
     <div class="take-buttons"><button class="btn primary" data-send>Send to agent</button><button class="btn" data-trash>Delete recording</button></div>
     <p data-save role="status"></p></div>
     <div class="take-script"><h3>Script</h3><pre></pre><details><summary>Recording times</summary><pre></pre></details></div>`;
-  const record=q('[data-record]'), preview=q('[data-audition]'), audio=q('audio'), save=q('[data-save]'), status=q('[data-status]');
+  const record=q('[data-record]'), preview=q('[data-audition]'), exportLink=q('[data-export-wav]'), audio=q('audio'), save=q('[data-save]'), status=q('[data-status]');
   const wave=q('.take-wave'), needle=q('.take-wave i'), timer=q('time'), send=q('[data-send]');
   const meter=micMeter(win,()=>issue('No mic signal'));
   meter.mount(root);
@@ -81,6 +108,13 @@ export function recorder(root,{projectId,pause=()=>{},sync=()=>{},openMic=microp
     q('[data-undo]').disabled=q('[data-trash]').disabled=lock||busy||!!live||empty;
     send.disabled=busy||!!live||empty||d?.deliveryStatus==='delivered';
     send.textContent=d?.deliveryStatus==='delivered'?'Sent to agent':lock?'Retry sending':'Send to agent';
+    if(exportLink){
+      exportLink.hidden=empty||!!live||!d?.hash;
+      if(!exportLink.hidden){
+        exportLink.href='/api/'+path+'/preview?hash='+encodeURIComponent(d.hash)+'&rev='+d.revision+'&download=1';
+        exportLink.download=projectId+'-voice.wav';
+      }
+    }
     q('[data-hint]').textContent=live?'Keep talking. Stop when you’re done.':!empty && head<d.frames?
       'Recording here replaces only the part you talk over. Undo brings it back.':'Click the waveform to listen or pick where to record.';
     if(!live && d){waveform(d.peaks);seek(head);}
@@ -181,7 +215,9 @@ export function recorder(root,{projectId,pause=()=>{},sync=()=>{},openMic=microp
       const result=await post(op,op==='delete'?{confirm:true}:{});
       if(op==='send'){
         Object.assign(d,result);
-        save.textContent=d.deliveryStatus==='delivered'?'Sent to your team.':'Saved here. Waiting for your team to receive it.';
+        save.textContent=d.deliveryStatus==='delivered'?'Sent to your team.':
+          d.deliveryStatus==='local'?'WAV saved on this computer. Use Export WAV to download it or keep recording.':
+          'Saved here. Waiting for your team to receive it.';
         sync();
       } else {
         d=result;seek(d.cursor);save.textContent=op==='undo'?'Last take undone.':'Recording deleted.';
@@ -214,7 +250,7 @@ export function recorder(root,{projectId,pause=()=>{},sync=()=>{},openMic=microp
   const leave=()=>{if(live){flush();stop();}};
   win.addEventListener('pagehide',leave);
   const ready=load();
-  return {ready,stop,destroy(){
+  return {ready,stop,isRecording:()=>!!live||opening||closing,destroy(){
     leave();dead=true;stopPreview();meter.destroy();win.removeEventListener('pagehide',leave);
   }};
 }

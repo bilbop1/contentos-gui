@@ -1,6 +1,6 @@
-import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -50,8 +50,41 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
     index = null,
     builtAt = 0,
     warm = null;
+  let lastConfigMtime = config._configFile
+    ? statSync(config._configFile, { throwIfNoEntry: false })?.mtimeMs ?? 0
+    : 0;
   let files = new Map(); // hash -> { file, bytes, mtimeMs, type }
   const jobs = new Map();
+
+  function syncWatchFolders() {
+    const cfgFile = config._configFile;
+    if (!cfgFile || !config.watchFolders) return false;
+    const st = statSync(cfgFile, { throwIfNoEntry: false });
+    if (!st || st.mtimeMs === lastConfigMtime) return false;
+    lastConfigMtime = st.mtimeMs;
+    try {
+      const parsed = JSON.parse(readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      const raw = parsed.watchFolders;
+      if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string' && x.trim().length > 0)) return false;
+      const base = config._configBase ?? process.cwd();
+      const seen = new Set();
+      const unique = [];
+      for (const entry of raw) {
+        const full = resolve(base, entry.trim());
+        const key = process.platform === 'win32' ? full.toLowerCase() : full;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        unique.push(full);
+      }
+      if (unique.length > 24) return false;
+      config.watchFolders = unique;
+      return true;
+    } catch {
+      // keep previous watchFolders if file is mid-edit or invalid
+    }
+    return false;
+  }
 
   async function loadCache() {
     if (cache) return cache;
@@ -283,7 +316,23 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
         modes: ['cut', ...(compare?.media || takes.length > 1 ? ['compare'] : []), 'crop', ...(post ? ['post'] : [])],
       });
       const item = items.at(-1);
+      const legacyIds = Array.isArray(it.legacyIds)
+        ? it.legacyIds.filter((lid) => typeof lid === 'string' && slug.test(lid)).map((lid) => it.vertical + '.' + lid)
+        : [];
+      if (it.watched || legacyIds.length) {
+        Object.defineProperties(item, {
+          _watched: { value: !!it.watched },
+          _legacyIds: { value: legacyIds },
+        });
+      }
       await packageFor(it,item,map,join(dir,'verifier-receipts'));
+      if (item._deprecated) {
+        items.pop();
+        total = Math.max(0, total - 1);
+        const stillUsed = items.some((x) => x.hash === main.hash || x.takes?.some((t) => t.hash === main.hash));
+        if (!stillUsed) map.delete(main.hash);
+        continue;
+      }
       if (item.post?.thumbnail?.poster) item.poster += '?at=' + item.posterAt.toFixed(3);
     }
     const agents = (raw?.agents ?? [])
@@ -299,6 +348,7 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
   }
 
   async function list(refresh = false) {
+    if (syncWatchFolders()) refresh = true;
     if (!refresh && index && Date.now() - builtAt < ttl) return index;
     if (!pending)
       pending = build()
@@ -377,7 +427,8 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
     }
     try {
       await jobs.get(cacheKey);
-    } catch {
+    } catch (err) {
+      if (err?.code === 'ENOENT') requireValue(false, 'Install FFmpeg to generate video thumbnails.', 503);
       requireValue(false, 'Poster unavailable.', 503);
     }
     return { file: out, type: 'image/jpeg' };

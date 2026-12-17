@@ -509,8 +509,7 @@ test('any video on the desk opens in the studio, and saved fixes are still there
   const flagged = (await c.get('projects/clip-one')).timeline.markers.at(-1);
   assert.equal(flagged.status, 'upstream_flagged');
   const cut = (await (await fetch(c.url + '/api/item-states')).json()).items[0];
-  assert.equal(cut.state,'working');
-  assert.match(cut.reason,/capture of the menu/);
+  assert.equal(cut.state,'cooking');
   assert.equal(cut.sha256,list.projects[0].hash);
   const sent = await c.post('projects/clip-one/markers/' + flagged.id + '/lead');
   assert.equal(sent.note, 'Clip One at 0:02.00: Needs a new capture or VFX: We need a new capture of the menu (said: "We need a new capture of the menu at 0:02")');
@@ -941,14 +940,14 @@ test('the /edit page dims, shows each note as a row and a pin, then comes back w
   await p.wait(() => p.all('.ed-rowi').length === 3 && p.all('.ed-rowi.s-done').length === 2);
   assert.match(p.text('.ed-jh'), /^(Fixing your notes|Notes saved)\d+\.\d s\d of 3$/);
   assert.deepEqual(p.all('.ed-rowi b').map((b) => b.textContent), ['Trim 1.00 s off the start', 'Cut 3 black frames at 0:03.00', 'Needs a new capture or VFX: We need a new capture of the menu']);
-  assert.match(p.all('.ed-rowi')[2].textContent, /T3 isn't connected/);
+  assert.match(p.all('.ed-rowi')[2].textContent, /Saved on timeline/);
   // While they ran, each note was a spinner pin on the scrubber and a waiting row in the list.
   for (const cls of ['ed-pin s-pending', 'ed-rowi s-pending', 'ed-pin s-done', 'ed-pin s-upstream_flagged']) assert.ok(p.seen.has(cls), 'never saw ' + cls + ' in ' + [...p.seen].join(' | '));
   // Then the picture comes back, already fixed, with a pin for every note.
   await p.wait(() => p.q('.ed-shade').hidden && !p.q('[data-ed-view]').classList.contains('dim'));
   assert.equal(p.text('[data-ed-total]'), '0:06.90');
   assert.deepEqual(p.all('.ed-pin').map((b) => b.className.replace(' on', '')), ['ed-pin s-done', 'ed-pin s-done', 'ed-pin s-upstream_flagged']);
-  assert.deepEqual(p.all('.ed-pin').map((b) => b.getAttribute('aria-label')), ['Fixed: Trim 1.00 s off the start', 'Fixed: Cut 3 black frames at 0:03.00', "T3 isn't connected. Saved here only: Needs a new capture or VFX: We need a new capture of the menu"]);
+  assert.deepEqual(p.all('.ed-pin').map((b) => b.getAttribute('aria-label')), ['Fixed: Trim 1.00 s off the start', 'Fixed: Cut 3 black frames at 0:03.00', 'Saved on timeline · Copy note: Needs a new capture or VFX: We need a new capture of the menu']);
   assert.deepEqual(p.all('.ed-pin').map((b) => !!b.querySelector('.ed-spin')), [false, false, false]);
   assert.equal(p.all('.ed-cut').length, 1);
   assert.match(p.text('[data-ed-fixes] .ed-h'), /Fixes ?2 of 3 done/);
@@ -960,14 +959,14 @@ test('the /edit page dims, shows each note as a row and a pin, then comes back w
   assert.equal(p.q('.ed-pin.on').dataset.pin, p.all('.ed-pin')[1].dataset.pin);
   assert.equal(p.text('[data-ed-now]'), '0:02.00');
   p.q('[data-ed="next"]').click();
-  assert.match(p.text('.ed-note'), /T3 isn't connected.*Copy note/);
+  assert.match(p.text('.ed-note'), /Saved on timeline.*Copy note/);
   p.q('[data-ed="prev"]').click();
   assert.equal(p.q('.ed-pin.on').dataset.pin, p.all('.ed-pin')[1].dataset.pin);
   p.all('.ed-pin')[2].click();
   assert.equal(p.text('[data-ed-now]'), '0:03.90');
   // A portable install can copy a note, never claim delivery.
   p.q('[data-ed="lead"]').click();
-  await p.wait(() => p.copied.length === 1 && /Saved here only/.test(p.text('.ed-note') ?? ''));
+  await p.wait(() => p.copied.length === 1 && /Saved on timeline/.test(p.text('.ed-note') ?? ''));
   assert.equal(p.copied[0], 'Clip One at 0:03.90: Needs a new capture or VFX: We need a new capture of the menu (said: "We need a new capture of the menu at 0:05")');
   // Everything he reads here is plain talk under the one product name.
   const lines = [];
@@ -1702,4 +1701,942 @@ test('a discarded watch excludes the earlier desktop speech and includes words 2
   const result=await c.post('autocapture/run',{sessionId,projectId});
   assert.equal(result.transcript,'The end card is too long.');
   assert.equal(result.applied,true);
+});
+
+test('5-min RIFF WAV yap survives dead Python, downloads exact bytes, and retries cleanly when transcriber returns', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'yap-survive-'));
+  const f = fixture();
+  const makeWav = (samples = 8000) => {
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + samples * 2, 4); h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(samples * 2, 40);
+    const body = Buffer.alloc(samples * 2);
+    for (let i = 0; i < samples; i++) body.writeInt16LE(Math.round(Math.sin(i / 20) * 8000), i * 2);
+    return Buffer.concat([h, body]);
+  };
+  const wav = makeWav(4000);
+
+  // 1. Start with a broken Python binary -> transcription fails, but audio MUST be saved to disk FIRST.
+  const cfg1 = loadConfig(home, '');
+  cfg1.editProjects = f.projects;
+  cfg1.tools.python = 'nonexistent-python-binary-for-test';
+  const state = { now: W0 + 305000 };
+  const s1 = createDesk(home, { config: cfg1, now: () => state.now, editPreview: false });
+  s1.listen(0, '127.0.0.1');
+  await once(s1, 'listening');
+  const stopServer = async (srv) => {
+    const closed = once(srv, 'close');
+    srv.close();
+    srv.closeAllConnections();
+    await closed;
+  };
+  let activeServer = s1;
+  t.after(async () => {
+    await stopServer(activeServer);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const url1 = 'http://127.0.0.1:' + s1.address().port;
+
+  // Report live heartbeat so session is valid for a 300s (5-minute) yap window
+  await fetch(url1 + '/api/edit/heartbeat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId: 'tab-5min', projectId: 'clip-one', projectTitle: 'Clip One', videoTimeSec: 2, frame: 60, fps: FPS, playing: true, visible: true, wallClockMs: state.now }),
+  });
+
+  // Upload 300s RIFF WAV via JSON base64
+  const upRes = await fetch(url1 + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'clip-one',
+      sessionId: 'tab-5min',
+      mode: 'auto',
+      startWallMs: state.now - 300000,
+      endWallMs: state.now,
+      audio: wav.toString('base64'),
+    }),
+  });
+  assert.equal(upRes.status, 200);
+  const up = await upRes.json();
+  assert.equal(up.saved, true);
+  assert.equal(up.status, 'failed');
+  assert.ok(up.captureId?.startsWith('cap-'));
+  assert.match(up.error, /Python|transcribe|saved/i);
+
+  // Saved file MUST exist on disk with exact bytes
+  const savedFile = join(home, 'edit-studio', 'clip-one', 'captures', up.captureId + '.wav');
+  assert.ok(fs.existsSync(savedFile), 'audio file was not saved to disk');
+  assert.ok(fs.readFileSync(savedFile).equals(wav));
+
+  // Download endpoint returns exact bytes with attachment header
+  const dl = await fetch(url1 + up.downloadUrl);
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition') ?? '', /attachment;/);
+  assert.ok(Buffer.from(await dl.arrayBuffer()).equals(wav));
+
+  // Project view lists savedCaptures and transcriber reports not ready
+  const list = await (await fetch(url1 + '/api/edit/projects')).json();
+  assert.equal(list.transcriber.ready, false);
+  const view1 = await (await fetch(url1 + '/api/edit/projects/clip-one')).json();
+  assert.equal(view1.savedCaptures.length, 1);
+  assert.equal(view1.savedCaptures[0].id, up.captureId);
+
+  // Raw binary audio/wav upload also persists cleanly
+  const binRes = await fetch(
+    url1 + '/api/edit/voice/upload?projectId=clip-one&sessionId=tab-5min&mode=click&startWallMs=' + (state.now - 300000) + '&endWallMs=' + state.now,
+    { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav },
+  );
+  assert.equal(binRes.status, 200);
+  const bin = await binRes.json();
+  assert.equal(bin.saved, true);
+  assert.ok(fs.existsSync(join(home, 'edit-studio', 'clip-one', 'captures', bin.captureId + '.wav')));
+
+  // Delete requires projectId ownership and confirm: true
+  const noProj = await fetch(url1 + '/api/edit/voice/captures/' + bin.captureId + '/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(noProj.status, 400);
+  const wrongProjDel = await fetch(url1 + '/api/edit/voice/captures/' + bin.captureId + '/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true, projectId: 'other-video' }),
+  });
+  assert.equal(wrongProjDel.status, 403);
+  const wrongProjAudio = await fetch(url1 + '/api/edit/voice/captures/' + bin.captureId + '/audio?projectId=other-video');
+  assert.equal(wrongProjAudio.status, 403);
+  const noConfirm = await fetch(url1 + '/api/edit/voice/captures/' + bin.captureId + '/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: 'clip-one' }),
+  });
+  assert.equal(noConfirm.status, 409);
+  const delOk = await fetch(url1 + '/api/edit/voice/captures/' + bin.captureId + '/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true, projectId: 'clip-one' }),
+  });
+  assert.equal(delOk.status, 200);
+  assert.equal(fs.existsSync(join(home, 'edit-studio', 'clip-one', 'captures', bin.captureId + '.wav')), false);
+
+  // 2. Restart server with working transcriber and retry the saved capture -> applies edit!
+  await stopServer(s1);
+  const cfg2 = loadConfig(home, '');
+  cfg2.editProjects = f.projects;
+  const s2 = createDesk(home, {
+    config: cfg2,
+    now: () => state.now + 60000,
+    editPreview: false,
+    editCapture: async ({ startWallMs, endWallMs, bytes }) => {
+      assert.ok(bytes.equals(wav));
+      return {
+        windowStartMs: startWallMs,
+        windowEndMs: endWallMs,
+        segments: [{ startWallMs, endWallMs: startWallMs + 2000, text: 'Trim one second off the start.' }],
+      };
+    },
+  });
+  s2.listen(0, '127.0.0.1');
+  await once(s2, 'listening');
+  activeServer = s2;
+  const url2 = 'http://127.0.0.1:' + s2.address().port;
+
+  // Cross-project retry must be rejected
+  const wrongProjRetry = await fetch(url2 + '/api/edit/voice/captures/' + up.captureId + '/retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'other-video' }),
+  });
+  assert.equal(wrongProjRetry.status, 403);
+
+  const retryRes = await fetch(url2 + '/api/edit/voice/captures/' + up.captureId + '/retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'clip-one' }),
+  });
+  assert.equal(retryRes.status, 200);
+  const retried = await retryRes.json();
+  assert.equal(retried.applied, true);
+  assert.equal(retried.transcript, 'Trim one second off the start.');
+  assert.ok(retried.audioFile, 'P1-4: audioFile must be preserved after successful transcription');
+  // P1-4: WAV remains retrievable after successful transcription via owning projectId
+  const dlAfter = await fetch(url2 + retried.audioUrl);
+  assert.equal(dlAfter.status, 200);
+  assert.ok(Buffer.from(await dlAfter.arrayBuffer()).equals(wav));
+  const savedMeta = JSON.parse(
+    fs.readFileSync(join(home, 'edit-studio', 'clip-one', 'captures', up.captureId + '.meta.json'), 'utf8'),
+  );
+  assert.equal(savedMeta.audioFile, retried.audioFile);
+  const view2 = await (await fetch(url2 + '/api/edit/projects/clip-one')).json();
+  near(view2.durationSec, 7, 1e-6);
+  assert.equal(view2.savedCaptures.length, 0);
+});
+
+test('P0-2 / P1-11: 10 simultaneous voice uploads across 2 projects retain 10/10 records and redactError never echoes raw stderr', async (t) => {
+  const { redactError, classifyError, VOICE_ERRORS } = require('../server/voice-window.mjs');
+  // P1-11: arbitrary stderr/secrets/paths never leak into client message
+  const fakePath = drive('Secret', 'ClientFolder');
+  const fakeTok = ['sk', 'demo', 'value', '999888777'].join('-');
+  const leaky = 'RuntimeError: failed reading ' + fakePath + ' with ' + fakeTok;
+  assert.equal(classifyError(new Error(leaky), leaky), 'transcription_failed');
+  const redacted = redactError(new Error(leaky), leaky);
+  assert.equal(redacted, VOICE_ERRORS.transcription_failed);
+  assert.ok(!redacted.includes('Secret') && !redacted.includes(fakeTok) && !redacted.includes('RuntimeError'));
+  assert.equal(classifyError({ code: 'ENOENT' }, ''), 'missing_python');
+  assert.equal(classifyError(null, 'missing_model'), 'missing_model');
+  assert.equal(classifyError(null, 'decode_failed'), 'decode_failed');
+
+  // P0-2: 10 simultaneous POST /api/edit/voice/upload calls across 2 projects (5 pairs)
+  const home = fs.mkdtempSync(join(tmpdir(), 'yap-concurrent-'));
+  const f = fixture();
+  const projects2 = join(home, 'projects2.mjs');
+  fs.writeFileSync(
+    projects2,
+    `export async function read() { return [
+      { id: 'clip-one', title: 'Clip One', file: ${JSON.stringify(f.file)} },
+      { id: 'clip-two', title: 'Clip Two', file: ${JSON.stringify(f.file)} },
+    ]; }`,
+  );
+  const cfg = loadConfig(home, '');
+  cfg.editProjects = projects2;
+  cfg.tools.python = 'nonexistent-python-binary-for-test';
+  const server = createDesk(home, { config: cfg, now: () => W0 + 10000, editPreview: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const makeWav = (tag) => {
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + 64, 4); h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(64, 40);
+    return Buffer.concat([h, Buffer.alloc(64, tag)]);
+  };
+
+  const uploads = Array.from({ length: 10 }, (_, idx) => {
+    const projectId = idx % 2 === 0 ? 'clip-one' : 'clip-two';
+    return fetch(base + '/api/edit/voice/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId,
+        sessionId: 'sess-' + idx,
+        mode: 'auto',
+        startWallMs: W0 + 1000,
+        endWallMs: W0 + 9000,
+        audio: makeWav(idx + 1).toString('base64'),
+      }),
+    }).then((r) => r.json());
+  });
+  const results = await Promise.all(uploads);
+  assert.equal(results.length, 10);
+  assert.ok(results.every((r) => r.saved === true && r.captureId?.startsWith('cap-')));
+  assert.equal(new Set(results.map((r) => r.captureId)).size, 10);
+
+  // Every audio file exists on disk and all 10 remain indexed across fresh project views
+  for (const r of results) {
+    assert.ok(fs.existsSync(join(home, 'edit-studio', r.projectId, 'captures', r.captureId + '.wav')));
+    assert.ok(fs.existsSync(join(home, 'edit-studio', r.projectId, 'captures', r.captureId + '.meta.json')));
+  }
+  const view1 = await (await fetch(base + '/api/edit/projects/clip-one')).json();
+  const view2 = await (await fetch(base + '/api/edit/projects/clip-two')).json();
+  assert.equal(view1.savedCaptures.length, 5);
+  assert.equal(view2.savedCaptures.length, 5);
+  const indexedIds = new Set([...view1.savedCaptures, ...view2.savedCaptures].map((c) => c.id));
+  assert.equal(indexedIds.size, 10);
+});
+
+test('missing ffprobe returns 503 with clear FFmpeg install message instead of misleading 409', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'edit-noffprobe-'));
+  const cfg = loadConfig(home, '');
+  cfg.editProjects = fixture().projects;
+  cfg.tools.ffprobe = 'nonexistent-ffprobe-binary-for-test';
+  const server = createDesk(home, { config: cfg, editPreview: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const res = await fetch(url + '/api/edit/projects/clip-one');
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.match(body.error, /Install FFmpeg and ffprobe/i);
+});
+
+test('local voice-takes send without leadDelivery saves WAV cleanly without locking recorder or cut_events', async (t) => {
+  const c = await desk(t, { withDesk: true }); // no receiver / leadDelivery
+  const path = 'voice-takes/clip-one';
+  const uuid = () => require('node:crypto').randomUUID();
+  let d = await c.get(path);
+  const sendOp = async (op, data = {}, expected = 200) => {
+    const r = await fetch(c.url + '/api/edit/' + path + '/' + op, {
+      method: 'POST',
+      headers: { Origin: c.url, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: d.revision, hash: d.hash, ...data }),
+    });
+    const out = await r.json();
+    assert.equal(r.status, expected, JSON.stringify(out));
+    return out;
+  };
+  const take = uuid();
+  d = await sendOp('chunk', { take, part: uuid(), start: 0, offset: 0, audio: Buffer.from(Int16Array.from([800, 900, 1000, 1100]).buffer).toString('base64') });
+  d = await sendOp('stop', { take });
+  const res = await sendOp('send');
+  assert.equal(res.deliveryStatus, 'local');
+  assert.equal(res.savedLocal, true);
+  assert.match(res.wavUrl, /download=1/);
+  // Download WAV works with attachment header
+  const dl = await fetch(c.url + res.wavUrl);
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get('content-disposition') ?? '', /attachment;/);
+  // cut_events MUST NOT be locked to working, and recorder MUST stay unlocked (no ticket)
+  const states = await (await fetch(c.url + '/api/item-states')).json();
+  assert.notEqual(states.items[0].state, 'working');
+  assert.equal(states.items[0].state, 'cooking');
+  const after = await c.get(path);
+  assert.equal(after.ticket, undefined);
+  // Recording another take still works!
+  d = await sendOp('chunk', { take: uuid(), part: uuid(), start: 4, offset: 0, audio: Buffer.from(Int16Array.from([1200, 1300]).buffer).toString('base64') });
+  assert.equal(d.frames, 6);
+});
+
+test('P1-5: route :projectId is authoritative on capture delete, retry, and audio (never overridden by body/query projectId)', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'edit-p1-5-'));
+  const f = fixture();
+  const projectsFile = join(home, 'projects-p1-5.mjs');
+  fs.writeFileSync(
+    projectsFile,
+    `export async function read() { return [
+      { id: 'proj-3', title: 'Project 3', file: ${JSON.stringify(f.file)} },
+      { id: 'proj-4', title: 'Project 4', file: ${JSON.stringify(f.file)} },
+    ]; }`,
+  );
+  const cfg = loadConfig(home, '');
+  cfg.editProjects = projectsFile;
+  cfg.tools.python = 'nonexistent-python-binary-for-test';
+  const server = createDesk(home, { config: cfg, now: () => W0 + 10000, editPreview: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const wav = (() => {
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + 64, 4); h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(64, 40);
+    return Buffer.concat([h, Buffer.alloc(64, 7)]);
+  })();
+
+  // Create capture owned by proj-3
+  const upRes = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-3',
+      sessionId: 'sess-p1-5',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      audio: wav.toString('base64'),
+    }),
+  });
+  assert.equal(upRes.status, 200);
+  const up = await upRes.json();
+  assert.equal(up.saved, true);
+  const wavPath = join(home, 'edit-studio', 'proj-3', 'captures', up.captureId + '.wav');
+  assert.equal(fs.existsSync(wavPath), true);
+
+  // Cross-project delete via body.projectId override MUST return 403 and preserve WAV on disk
+  const crossDel = await fetch(base + '/api/edit/projects/proj-4/captures/' + up.captureId + '/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-3', confirm: true }),
+  });
+  assert.equal(crossDel.status, 403);
+  assert.equal(fs.existsSync(wavPath), true);
+
+  // Cross-project retry & audio with mismatched body/query projectId MUST return 403
+  const crossRetry = await fetch(base + '/api/edit/projects/proj-4/captures/' + up.captureId + '/retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-3' }),
+  });
+  assert.equal(crossRetry.status, 403);
+  const crossAudio = await fetch(base + '/api/edit/projects/proj-4/captures/' + up.captureId + '/audio?projectId=proj-3');
+  assert.equal(crossAudio.status, 403);
+
+  // Same-route (proj-3) with mismatched body or query projectId (proj-4) MUST ALSO return 403
+  const sameRouteDelBody = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-4', confirm: true }),
+  });
+  assert.equal(sameRouteDelBody.status, 403);
+  assert.equal(fs.existsSync(wavPath), true);
+
+  const sameRouteDelQuery = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/delete?projectId=proj-4', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(sameRouteDelQuery.status, 403);
+  assert.equal(fs.existsSync(wavPath), true);
+
+  const sameRouteRetryBody = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/retry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'proj-4' }),
+  });
+  assert.equal(sameRouteRetryBody.status, 403);
+
+  const sameRouteRetryQuery = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/retry?projectId=proj-4', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(sameRouteRetryQuery.status, 403);
+
+  const sameRouteAudioQuery = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/audio?projectId=proj-4');
+  assert.equal(sameRouteAudioQuery.status, 403);
+
+  // Legitimate owner route (proj-3) works cleanly
+  const okAudio = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/audio');
+  assert.equal(okAudio.status, 200);
+  assert.ok(Buffer.from(await okAudio.arrayBuffer()).equals(wav));
+  const okDel = await fetch(base + '/api/edit/projects/proj-3/captures/' + up.captureId + '/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  assert.equal(okDel.status, 200);
+  assert.equal(fs.existsSync(wavPath), false);
+});
+
+test('Idempotent clientCaptureId upsert: beacon partial + complete send, out-of-order stale beacon, rejected retry, cross-project isolation, and malformed ID rejection', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'edit-upsert-'));
+  const f = fixture();
+  const projectsFile = join(home, 'projects-upsert.mjs');
+  fs.writeFileSync(
+    projectsFile,
+    `export async function read() { return [
+      { id: 'proj-a', title: 'Project A', file: ${JSON.stringify(f.file)} },
+      { id: 'proj-b', title: 'Project B', file: ${JSON.stringify(f.file)} },
+    ]; }`,
+  );
+  const cfg = loadConfig(home, '');
+  cfg.editProjects = projectsFile;
+  const transcribedSizes = [];
+  const server = createDesk(home, {
+    config: cfg,
+    now: () => W0 + 10000,
+    editPreview: false,
+    editCapture: async ({ startWallMs, endWallMs, bytes }) => {
+      transcribedSizes.push(bytes.length);
+      return {
+        windowStartMs: startWallMs,
+        windowEndMs: endWallMs,
+        segments: [{ startWallMs, endWallMs: startWallMs + 1000, text: 'Trim one second off the start.' }],
+      };
+    },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+
+  // Build a realistic 1,004-byte WAV (44 B RIFF header declaring 960 B data + 960 B PCM)
+  // and its 804-byte partial prefix (44 B header + first 760 B PCM).
+  const full1004 = (() => {
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + 960, 4); h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(960, 40);
+    return Buffer.concat([h, Buffer.alloc(760, 0x11), Buffer.alloc(200, 0x22)]);
+  })();
+  const partial804 = full1004.subarray(0, 804);
+  const wavFilesIn = (proj) => {
+    const dir = join(home, 'edit-studio', proj, 'captures');
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.wav')) : [];
+  };
+
+  // (0) Malformed clientCaptureId returns 400 cleanly
+  const badIdRes = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-a',
+      sessionId: 'sess-bad',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      clientCaptureId: '../evil-traversal',
+      audio: full1004.toString('base64'),
+    }),
+  });
+  assert.equal(badIdRes.status, 400);
+
+  // (iii) Real HTTP beacon (804 B raw audio/wav partial=1) + complete send (1,004 B) -> EXACTLY 1 capture of 1,004 B
+  const cid1 = 'cap_session_beacon_complete_01';
+  const beaconRes1 = await fetch(
+    base + '/api/edit/voice/upload?projectId=proj-a&sessionId=sess-1&mode=auto&startWallMs=' + (W0 + 1000) + '&endWallMs=' + (W0 + 9000) + '&clientCaptureId=' + cid1 + '&partial=1',
+    { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: partial804 },
+  );
+  assert.equal(beaconRes1.status, 200);
+  const b1 = await beaconRes1.json();
+  assert.equal(b1.saved, true);
+  assert.equal(b1.partial, true);
+  assert.equal(b1.audioBytes, 804);
+  // Partial upload must NOT run transcription prematurely
+  assert.equal(transcribedSizes.length, 0);
+
+  const finalRes1 = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-a',
+      sessionId: 'sess-1',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      clientCaptureId: cid1,
+      partial: false,
+      audio: full1004.toString('base64'),
+    }),
+  });
+  assert.equal(finalRes1.status, 200);
+  const f1 = await finalRes1.json();
+  assert.equal(f1.saved, true);
+  assert.equal(f1.captureId, b1.captureId, 'final upload must replace partial capture in place');
+  const projAWavs1 = wavFilesIn('proj-a');
+  assert.equal(projAWavs1.length, 1);
+  assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-a', 'captures', projAWavs1[0])).equals(full1004));
+  const viewA1 = await (await fetch(base + '/api/edit/projects/proj-a')).json();
+  assert.equal(viewA1.savedCaptures.length, 1);
+  assert.equal(viewA1.savedCaptures[0].id, b1.captureId);
+  assert.equal(viewA1.savedCaptures[0].audioBytes, 1004);
+  assert.equal(viewA1.savedCaptures[0].partial, false);
+
+  // (iv) Out-of-order: complete 1,004 B arrives FIRST, then stale 804 B beacon arrives SECOND ->
+  // 1,004 B capture stays untouched, returns 200, no duplicate created.
+  const cid2 = 'cap_session_out_of_order_02';
+  const finalFirst = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-a',
+      sessionId: 'sess-2',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      clientCaptureId: cid2,
+      partial: false,
+      audio: full1004.toString('base64'),
+    }),
+  });
+  assert.equal(finalFirst.status, 200);
+  const ff2 = await finalFirst.json();
+  assert.equal(ff2.saved, true);
+
+  const staleBeacon = await fetch(
+    base + '/api/edit/voice/upload?projectId=proj-a&sessionId=sess-2&mode=auto&startWallMs=' + (W0 + 1000) + '&endWallMs=' + (W0 + 9000) + '&clientCaptureId=' + cid2 + '&partial=1',
+    { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: partial804 },
+  );
+  assert.equal(staleBeacon.status, 200);
+  const sb2 = await staleBeacon.json();
+  assert.equal(sb2.captureId, ff2.captureId);
+  assert.equal(sb2.duplicate, true);
+  assert.equal(sb2.audioBytes, 1004);
+  // Still exactly 2 captures total in proj-a (cid1 and cid2), and cid2's file on disk is still 1,004 B
+  assert.equal(wavFilesIn('proj-a').length, 2);
+  assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-a', 'captures', ff2.captureId + '.wav')).equals(full1004));
+
+  // (ii-http) End-to-end dock + real HTTP server: 804 B partial succeeds, first 1,004 B send fails,
+  // retryPendingFlushes succeeds -> leaves EXACTLY 1 indexed capture of 1,004 B for that session.
+  const { JSDOM } = require('jsdom');
+  const { voiceMarkup, createDock } = require('../studio/voice-dock.mjs');
+  const win = new JSDOM(voiceMarkup, { url: base + '/edit' }).window;
+  const prevWin = global.window;
+  global.window = win;
+  t.after(() => { win.close(); global.window = prevWin; });
+  const recorders = [];
+  win.navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) };
+  win.MediaRecorder = class {
+    constructor() { this.state = 'inactive'; this.mimeType = 'audio/wav'; this.pendingTail = null; this._stopped = false; recorders.push(this); }
+    start() { this.state = 'recording'; }
+    requestData() {}
+    stop() {
+      if (this._stopped) return;
+      this._stopped = true;
+      this.state = 'inactive';
+      setTimeout(() => {
+        if (this.pendingTail) {
+          const tail = this.pendingTail;
+          this.pendingTail = null;
+          this.ondataavailable?.({ data: new win.Blob([tail], { type: 'audio/wav' }) });
+        }
+        this.onstop?.();
+      }, 25);
+    }
+  };
+  let failFinalOnce = true;
+  let capturedCid = null;
+  let finalAttempts = 0;
+  const dock = createDock({
+    root: win.document.body.firstChild,
+    desktop: false,
+    projectId: 'proj-b',
+    sessionId: 'sess-e2e-retry',
+    now: () => W0 + 10000,
+    send: async (path, body) => {
+      capturedCid = body.clientCaptureId;
+      if (!body.partial) {
+        finalAttempts++;
+        if (failFinalOnce) {
+          failFinalOnce = false;
+          throw new Error('503 temporary error');
+        }
+      }
+      const res = await fetch(base + '/api/edit/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return res.json();
+    },
+    onMode() {}, duck() {}, status() {},
+  });
+  t.after(() => dock.destroy());
+  dock.show(true);
+  dock.modeTo('auto');
+  await Promise.resolve();
+  recorders[0].ondataavailable({ data: new win.Blob([partial804], { type: 'audio/wav' }) });
+  recorders[0].pendingTail = full1004.subarray(804);
+  win.dispatchEvent(new win.Event('pagehide'));
+  for (let i = 0; i < 150 && !(finalAttempts === 1 && dock.pendingRetries().length === 1); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(dock.pendingRetries().length, 1);
+  assert.equal(dock.pendingRetries()[0].bytes, 1004);
+  assert.equal(wavFilesIn('proj-b').length, 1);
+  // Now retry succeeds -> upserts the single capture in place to 1,004 B
+  await dock.retryPendingFlushes();
+  assert.equal(dock.pendingRetries().length, 0);
+  assert.equal(wavFilesIn('proj-b').length, 1);
+  const projBFile = wavFilesIn('proj-b')[0];
+  assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-b', 'captures', projBFile)).equals(full1004));
+
+  // (v) Cross-project isolation: proj-a and proj-b sending the EXACT same clientCaptureId
+  // create 2 distinct captures with zero cross-project overwrite!
+  const sharedCid = 'cap_shared_cross_project_05';
+  const aBytes = full1004;
+  const bBytes = Buffer.concat([full1004.subarray(0, 44), Buffer.alloc(960, 0x77)]);
+  const resA = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-a',
+      sessionId: 'sess-iso-a',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      clientCaptureId: sharedCid,
+      partial: false,
+      audio: aBytes.toString('base64'),
+    }),
+  });
+  const resB = await fetch(base + '/api/edit/voice/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'proj-b',
+      sessionId: 'sess-iso-b',
+      mode: 'auto',
+      startWallMs: W0 + 1000,
+      endWallMs: W0 + 9000,
+      clientCaptureId: sharedCid,
+      partial: false,
+      audio: bBytes.toString('base64'),
+    }),
+  });
+  assert.equal(resA.status, 200);
+  assert.equal(resB.status, 200);
+  const outA = await resA.json();
+  const outB = await resB.json();
+  assert.notEqual(outA.captureId, outB.captureId);
+  assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-a', 'captures', outA.captureId + '.wav')).equals(aBytes));
+  assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-b', 'captures', outB.captureId + '.wav')).equals(bBytes));
+});
+
+test('P0-3b shipped transport (beacon fetch fallback + sendBeacon finalization): aborted fetch, HTTP 500, HTTP 200, and 0-extra-byte finalization against real HTTP server', async (t) => {
+  const { JSDOM } = require('jsdom');
+  const { voiceMarkup, createDock, createVoiceTransport } = require('../studio/voice-dock.mjs');
+  const home = fs.mkdtempSync(join(tmpdir(), 'edit-transport-'));
+  const f = fixture();
+  const projectsFile = join(home, 'projects-transport.mjs');
+  fs.writeFileSync(
+    projectsFile,
+    `export async function read() { return [
+      { id: 'proj-a', title: 'Project A', file: ${JSON.stringify(f.file)} },
+      { id: 'proj-b', title: 'Project B', file: ${JSON.stringify(f.file)} },
+      { id: 'proj-c', title: 'Project C', file: ${JSON.stringify(f.file)} },
+      { id: 'proj-d', title: 'Project D', file: ${JSON.stringify(f.file)} },
+    ]; }`,
+  );
+  const cfg = loadConfig(home, '');
+  cfg.editProjects = projectsFile;
+  cfg.tools.python = 'nonexistent-python-binary-for-test';
+  const server = createDesk(home, { config: cfg, now: () => W0 + 10000, editPreview: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const full1004 = (() => {
+    const h = Buffer.alloc(44);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + 960, 4); h.write('WAVEfmt ', 8);
+    h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(960, 40);
+    return Buffer.concat([h, Buffer.alloc(760, 0x31), Buffer.alloc(200, 0x32)]);
+  })();
+  const partial804 = full1004.subarray(0, 804);
+  const tail200 = full1004.subarray(804);
+  const wavFilesIn = (proj) => {
+    const dir = join(home, 'edit-studio', proj, 'captures');
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.wav')) : [];
+  };
+  const readJsdomBlob = (win, blob) => new Promise((resolve, reject) => {
+    const fr = new win.FileReader();
+    fr.onload = () => resolve(Buffer.from(String(fr.result || '').split(',')[1] || '', 'base64'));
+    fr.onerror = reject;
+    fr.readAsDataURL(blob);
+  });
+  const wait = async (ok, ms = 2500) => {
+    for (let i = 0; i < ms / 10 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok(), String(ok));
+  };
+
+  async function mountShippedDock({ projectId, sendBeaconFn, fetchOverride }) {
+    const win = new JSDOM(voiceMarkup, { url: base + '/edit' }).window;
+    const prevWin = global.window;
+    global.window = win;
+    t.after(() => { win.close(); global.window = prevWin; });
+    if (sendBeaconFn) Object.defineProperty(win.navigator, 'sendBeacon', { configurable: true, value: sendBeaconFn });
+    const recorders = [];
+    win.navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) };
+    win.MediaRecorder = class {
+      constructor() { this.state = 'inactive'; this.mimeType = 'audio/wav'; this.pendingTail = null; this._stopped = false; recorders.push(this); }
+      start() { this.state = 'recording'; }
+      requestData() {}
+      stop() {
+        if (this._stopped) return;
+        this._stopped = true;
+        this.state = 'inactive';
+        setTimeout(() => {
+          if (this.pendingTail) {
+            const tail = this.pendingTail;
+            this.pendingTail = null;
+            this.ondataavailable?.({ data: new win.Blob([tail], { type: 'audio/wav' }) });
+          }
+          this.onstop?.();
+        }, 25);
+      }
+    };
+    const realFetch = async (url, init = {}) => {
+      let body = init.body;
+      if (body && typeof body === 'object' && !Buffer.isBuffer(body) && !(body instanceof Uint8Array) && typeof body.size === 'number') {
+        body = await readJsdomBlob(win, body);
+      }
+      if (fetchOverride) {
+        const intercepted = await fetchOverride(url, { ...init, body });
+        if (intercepted !== undefined) return intercepted;
+      }
+      return fetch(new URL(url, base), { ...init, body });
+    };
+    const api = async (path, init) => {
+      const r = await realFetch('/api/' + path, init);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+      return data;
+    };
+    const transport = createVoiceTransport({ api, refresh: async () => {}, hash: null, win, fetchImpl: realFetch });
+    const dock = createDock({
+      root: win.document.body.firstChild,
+      desktop: false,
+      projectId,
+      sessionId: 'sess-' + projectId,
+      now: () => W0 + 10000,
+      ...transport,
+      onMode() {}, duck() {}, status() {},
+    });
+    t.after(() => dock.destroy());
+    dock.show(true);
+    dock.modeTo('auto');
+    await Promise.resolve();
+    return { win, dock, recorders };
+  }
+
+  // (a) sendBeacon returns false -> 804 B partial fetch returns 200, 1,004 B final fetch aborts ->
+  // pendingRetries holds 1,004 B, hasPendingAudio() === true -> online recovers to 1 indexed WAV of 1,004 B.
+  {
+    let abortNextFinal = true;
+    let finalFetchHits = 0;
+    let partialDone = false;
+    const { win, dock, recorders } = await mountShippedDock({
+      projectId: 'proj-a',
+      sendBeaconFn: () => false,
+      fetchOverride: async (url, init) => {
+        if (url.includes('/api/edit/voice/upload') && url.includes('partial=1')) {
+          const r = await fetch(new URL(url, base), init);
+          assert.equal(r.status, 200);
+          partialDone = true;
+          return r;
+        }
+        if (url.includes('/api/edit/voice/upload') && !url.includes('partial=1')) {
+          finalFetchHits++;
+          if (abortNextFinal) {
+            abortNextFinal = false;
+            throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+          }
+        }
+        return undefined;
+      },
+    });
+    recorders[0].ondataavailable({ data: new win.Blob([partial804], { type: 'audio/wav' }) });
+    recorders[0].pendingTail = tail200;
+    win.dispatchEvent(new win.Event('pagehide'));
+    await wait(() => partialDone && finalFetchHits === 1 && dock.pendingRetries().length === 1);
+    assert.equal(dock.hasPendingAudio(), true);
+    assert.equal(dock.pendingRetries()[0].bytes, 1004);
+    assert.equal(wavFilesIn('proj-a').length, 1);
+
+    win.dispatchEvent(new win.Event('online'));
+    await wait(() => dock.pendingRetries().length === 0);
+    assert.equal(dock.hasPendingAudio(), false);
+    assert.equal(wavFilesIn('proj-a').length, 1);
+    const saved = wavFilesIn('proj-a')[0];
+    assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-a', 'captures', saved)).equals(full1004));
+  }
+
+  // (b) sendBeacon absent -> 804 B partial fetch returns 200, 1,004 B final fetch returns HTTP 500 ->
+  // held in pendingRetries, retryPendingFlushes() recovers to 1 indexed WAV of 1,004 B.
+  {
+    let fail500Once = true;
+    let finalFetchHits = 0;
+    let partialDone = false;
+    const { win, dock, recorders } = await mountShippedDock({
+      projectId: 'proj-b',
+      sendBeaconFn: null,
+      fetchOverride: async (url, init) => {
+        if (url.includes('/api/edit/voice/upload') && url.includes('partial=1')) {
+          const r = await fetch(new URL(url, base), init);
+          assert.equal(r.status, 200);
+          partialDone = true;
+          return r;
+        }
+        if (url.includes('/api/edit/voice/upload') && !url.includes('partial=1')) {
+          finalFetchHits++;
+          if (fail500Once) {
+            fail500Once = false;
+            return new Response(JSON.stringify({ error: 'Temporary outage' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+          }
+        }
+        return undefined;
+      },
+    });
+    recorders[0].ondataavailable({ data: new win.Blob([partial804], { type: 'audio/wav' }) });
+    recorders[0].pendingTail = tail200;
+    win.dispatchEvent(new win.Event('pagehide'));
+    await wait(() => partialDone && finalFetchHits === 1 && dock.pendingRetries().length === 1);
+    assert.equal(dock.hasPendingAudio(), true);
+    assert.equal(dock.pendingRetries()[0].bytes, 1004);
+    assert.equal(wavFilesIn('proj-b').length, 1);
+
+    await dock.retryPendingFlushes();
+    assert.equal(dock.pendingRetries().length, 0);
+    assert.equal(dock.hasPendingAudio(), false);
+    assert.equal(wavFilesIn('proj-b').length, 1);
+    const saved = wavFilesIn('proj-b')[0];
+    assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-b', 'captures', saved)).equals(full1004));
+  }
+
+  // (c) sendBeacon returns false, fetch returns 200 -> pendingRetries empty, hasPendingAudio() === false, 1 WAV of 1,004 B.
+  {
+    const { win, dock, recorders } = await mountShippedDock({
+      projectId: 'proj-c',
+      sendBeaconFn: () => false,
+    });
+    recorders[0].ondataavailable({ data: new win.Blob([partial804], { type: 'audio/wav' }) });
+    recorders[0].pendingTail = tail200;
+    win.dispatchEvent(new win.Event('pagehide'));
+    await wait(() => {
+      const files = wavFilesIn('proj-c');
+      return files.length === 1 && fs.statSync(join(home, 'edit-studio', 'proj-c', 'captures', files[0])).size === 1004 && !dock.hasPendingAudio();
+    });
+    assert.equal(dock.pendingRetries().length, 0);
+    assert.equal(dock.hasPendingAudio(), false);
+    const saved = wavFilesIn('proj-c')[0];
+    assert.ok(fs.readFileSync(join(home, 'edit-studio', 'proj-c', 'captures', saved)).equals(full1004));
+  }
+
+  // (d) sendBeacon returns true for 804 B partial=1 and onstop fires with 0 extra bytes ->
+  // partial: false finalization STILL runs so the capture is finalized (not stuck partial).
+  {
+    const beaconPosts = [];
+    const { win, recorders } = await mountShippedDock({
+      projectId: 'proj-d',
+      sendBeaconFn: (url, blob) => {
+        const p = (async () => {
+          const bytes = await readJsdomBlob(win, blob);
+          const res = await fetch(new URL(url, base), {
+            method: 'POST',
+            headers: { 'Content-Type': 'audio/wav' },
+            body: bytes,
+          });
+          return { url, status: res.status, body: await res.json() };
+        })();
+        beaconPosts.push(p);
+        return true;
+      },
+    });
+    recorders[0].ondataavailable({ data: new win.Blob([partial804], { type: 'audio/wav' }) });
+    // No pendingTail -> onstop fires with 0 extra bytes
+    win.dispatchEvent(new win.Event('pagehide'));
+    await wait(() => beaconPosts.length === 2);
+    const results = await Promise.all(beaconPosts);
+    assert.match(results[0].url, /partial=1/);
+    assert.doesNotMatch(results[1].url, /partial=1/);
+    assert.equal(results[1].body.captureId, results[0].body.captureId);
+    const viewD = await (await fetch(base + '/api/edit/projects/proj-d')).json();
+    assert.equal(viewD.savedCaptures.length, 1);
+    assert.equal(viewD.savedCaptures[0].partial, false);
+    assert.equal(viewD.savedCaptures[0].audioBytes, 804);
+  }
 });

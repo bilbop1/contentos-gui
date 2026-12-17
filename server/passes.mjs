@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 // unverified, and superseded passes so stale cuts never pollute takes, artifacts, or Compare.
 
 const DEPRECATED_STATUS = /^(deprecated|rejected|superseded|archived)$/i;
-const MARKER_FILES = ['.deprecated', 'DEPRECATED', '.rejected', 'REJECTED'];
+export const MARKER_FILES = ['.deprecated', 'DEPRECATED', '.rejected', 'REJECTED'];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function isDeprecated(entry) {
@@ -56,8 +56,14 @@ export function formatPassLabel(subdir, folderName, n) {
   return parts ? 'v' + n + '-' + parts[1] + ' · ' + parts[2] : 'v' + n + ' · ' + suffix;
 }
 
-function hasMarkerFile(dir) {
-  return MARKER_FILES.some((name) => existsSync(join(dir, name)));
+const isFile = (p) => !!statSync(p, { throwIfNoEntry: false })?.isFile();
+
+export function hasMarkerFile(dir) {
+  return MARKER_FILES.some((name) => isFile(join(dir, name)));
+}
+
+export function hasStemMarker(dir, stem) {
+  return ['.deprecated', '.rejected', '.DEPRECATED', '.REJECTED'].some((ext) => isFile(join(dir, stem + ext)));
 }
 
 async function readJson(file) {

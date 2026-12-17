@@ -1,4 +1,4 @@
-import { h, icon, ct, dur, aspect, verbs, el, api, short, plan, ago, clip } from './ui.mjs';
+import { h, icon, ct, dur, aspect, verbs, el, api, short, plan, ago, clip, checklist, publishLink } from './ui.mjs';
 import { followCuts, stamp, waiting } from './cuts.mjs';
 import { accounts } from './publish.mjs';
 import { calendar, calendarHeader, rail, scoped, scopeFrom, scopeUrl } from './channels.mjs';
@@ -20,6 +20,8 @@ const S = {
   fixing: null,
   confirm: null,
   agentsOpen: false,
+  doneOpen: false,
+  archivedOpen: false,
   last: null,
   error: null,
   sessionTotal: null,
@@ -50,7 +52,7 @@ const stage = createStage({
   lane,
   status,
   decide: (i, action, note, extra) => decide(i, action, note, extra),
-  undo: () => undo(),
+  undo,
   close: () => closeStage(),
   go: (id, mode, take) => go(stageHash(id, mode, take), true),
   toast: (text, tone) => toast(text, tone),
@@ -67,7 +69,7 @@ const radial = createRadial({
     if (action === 'open') return openStage(item);
     if (action === 'close') return closeStage();
     if (action === 'compare') return go(stageHash(item.id, 'compare'), true);
-    if (action === 'undo') return undo();
+    if (action === 'undo') return undo(item);
     if (stage.isOpen() && stage.current()?.id === item.id) return stage.act(action);
     return explicit(item, action);
   },
@@ -157,7 +159,13 @@ function renderPulse() {
 
 // ---------- Now ----------
 // Three roles, each with an icon and a word: yours (accent), agents (quiet) and blocked items (lock).
-const role = (i) => (status(i)?.saved || ['approved','posted'].includes(i.cut?.state) ? 'done' : i.owner ? 'call' : i.blocked ? 'held' : 'agent');
+const isDecided = (i) =>
+  !!status(i)?.saved ||
+  ['approved', 'posted'].includes(i.cut?.state) ||
+  !!i.drafts?.some((d) => ['saving', 'saved', 'scheduled', 'posted', 'thumbnail'].includes(d.state));
+const role = (i) => i.archived ? 'archived' : i.blocked ? 'held' : isDecided(i) ? 'done' : i.owner ? 'call' : 'agent';
+const archiveBtn = (i, restore = false) =>
+  `<button type="button" class="btn" data-archive="${restore ? 'restore' : 'hide'}">${restore ? 'Restore' : 'Hide'}</button>`;
 function badge(i) {
   const r = role(i);
   if (r === 'call')
@@ -175,6 +183,7 @@ function stateOverlay(i) {
 }
 // Decision strip under the artwork. Dense rows omit repetitive "if skipped" boilerplate.
 function foot(i, solo) {
+  if (i.blocked) return checklist(i) + publishLink(i);
   if (status(i)) return '';
   if (S.fixing === i.id)
     return `<div class="foot"><div class="fixline"><input class="fix-in" type="text" maxlength="500" aria-label="Fix note" placeholder="${h(i.recommendation?.note ?? 'What should change?')}"></div><div class="foot-2"><button type="button" class="act primary" data-do="sendfix">${icon('send')}<span class="lbl">Send fix</span></button><button type="button" class="act" data-do="cancelfix"><span class="lbl">Cancel</span></button></div></div>`;
@@ -215,7 +224,7 @@ function callCard(i, eager, solo) {
     <a href="/edit#${h(encodeURIComponent(i.projectId || 'item-' + i.id))}">
       <div class="sent-body"><h3>${h(i.title)}</h3><p>${h(i.cut.reason)}</p>
         <span>${i.cut.rejected ? 'Old cut · Sent back' : 'Waiting for a new cut'} ${icon('right')}</span></div>
-    </a></article>`;
+    </a>${checklist(i)}${publishLink(i)}${clearHold(i)}${archiveBtn(i)}</article>`;
   const st = status(i);
   return `<article class="card call${solo ? ' solo' : ''}${S.sel === i.id ? ' sel' : ''}${st ? ' decided d-' + st.action : ''}${st && !st.saved ? ' pending' : ''}" data-id="${h(i.id)}">
     ${poster(i, eager)}
@@ -230,6 +239,7 @@ function callCard(i, eager, solo) {
   </article>`;
 }
 // Quiet card for work that does not wait on the owner.
+const clearHold = i => i.decision?.action === 'hold' ? '<button type="button" class="btn" data-do="clear-hold">Clear hold</button>' : '';
 function miniCard(i) {
   const st = status(i);
   const a = aspect(i);
@@ -238,25 +248,29 @@ function miniCard(i) {
   const r = role(i);
   const details = i.needsVoice ? `<button type="button" class="btn primary" data-record-voice="${h(i.projectId || 'item-'+i.id)}">Record voice</button>
     <a class="btn" href="/edit?tab=voice#${h(i.projectId || 'item-'+i.id)}">Open in Edit</a>
-    ${['script','labels'].map(key=>i[key]?`<details class="voice-copy"><summary>${key==='script'?'Script':'Recording times'}</summary><pre>${h(i[key])}</pre></details>`:'').join('')}` : i.package?.missing?.length ? '<ul class="package-list">'+i.package.missing.map(m=>'<li>'+h(m)+'</li>').join('')+'</ul>' : '';
+    ${['script','labels'].map(key=>i[key]?`<details class="voice-copy"><summary>${key==='script'?'Script':'Recording times'}</summary><pre>${h(i[key])}</pre></details>`:'').join('')}` : '';
   const drafts = (i.drafts || []).map(d=>`<p class="draft-note" role="status">${h(d.label)}
     ${d.slot ? h(ct(d.slot)) : ''}${d.link ? ` <a href="${h(d.link)}" target="_blank" rel="noopener">Open in Studio</a>` : ''}
     ${d.retry ? '<button class="btn" data-draft="retry">'+(i.plan?.startsWith('schedule-')?'Schedule on Facebook':i.kind==='video'?'Save private drafts':'Retry')+'</button>' : ''}
     ${d.state==='scheduled' && d.slot>Date.now()+60000 ? '<button class="btn" data-draft="cancel">Cancel schedule</button>':''}</p>`).join('');
   const done = i.cut && ['posted','approved'].includes(i.cut.state) ? stamp(i) : st ? `<span class="badge b-done s-${st.action}">${icon(st.action === 'approve' ? 'check' : st.action === 'fix' ? 'fix' : 'hold')}${verbs[st.action]}</span>` : badge(i);
+  const canUndoDone = st?.saved && (st.action === 'hold' || (S.last?.id === i.id && Date.now() < S.last.until)) && !i.drafts?.some((d) => ['saving', 'scheduled', 'posted', 'saved', 'check', 'thumbnail'].includes(d.state));
+  const doneActions = canUndoDone ? `<button type="button" class="btn" data-do="undo-item">${icon('undo')}Undo</button>` : '';
+  const hideAction = i.archived ? archiveBtn(i, true) : r === 'held' ? archiveBtn(i, false) : '';
   return `<article class="card mini r-${r}${S.sel === i.id ? ' sel' : ''}${st ? ' decided d-' + st.action : ''}${st && !st.saved ? ' pending' : ''}" data-id="${h(i.id)}">
     <div class="poster r169${fit ? ' fit' : ''}${src ? '' : ' none'}" data-open role="button" tabindex="-1" aria-label="${h('Open ' + i.title)}">
       ${src && fit ? `<img class="bg" src="${src}" alt="" loading="lazy" decoding="async">` : ''}
       ${src ? `<img class="fg" src="${src}" alt="" loading="lazy" decoding="async">` : `<span class="glyph">${icon('warn')}</span>`}
       <span class="shade"></span>
-      ${done}
+      ${i.blocked ? badge(i) : done}
       ${i.seconds ? `<span class="chip br num">${dur(i.seconds, i.master)}</span>` : ''}
       ${editLink(i)}
       <span class="countdown"></span>
     </div>
     <div class="meta">
       <h3 class="title">${h(i.title)}</h3>
-      ${details || drafts || `<p class="receipt">${st ? (st.saved ? (st.at ? 'Decided ' + ct(st.at) : 'Decided') : 'Saving in 5s · click Undo') : h(i.receipt ?? '')}</p>`}
+      ${details}
+      ${i.archived ? `<p class="receipt">Hidden from your desk</p>${hideAction}` : i.blocked ? checklist(i) + publishLink(i) + clearHold(i) + hideAction : (drafts || `<p class="receipt">${st ? (st.saved ? (st.at ? 'Decided ' + ct(st.at) : 'Decided') : 'Saving in 5s · click Undo') : h(i.receipt ?? '')}</p>`) + doneActions}
     </div>
   </article>`;
 }
@@ -271,7 +285,7 @@ function laneHead(v, right) {
 // Zones in priority order: calls first, then blocked items, agent work and finished decisions.
 function zones() {
   const d = S.data;
-  const calls = [...items().filter(i=>i.owner && !status(i)?.saved)];
+  const calls = items().filter((i) => !i.archived && i.owner && !isDecided(i));
   const by = (list) => d.verticals.map((v) => [v, list.filter((i) => i.vertical === v.id)]).filter(([, l]) => l.length);
   let eager = 8;
   const needs = by(calls)
@@ -285,30 +299,43 @@ function zones() {
       </section>`;
     })
     .join('');
+  const laneGroups = (id, title, list) =>
+    by(list)
+      .map(
+        ([v, l]) => `<section class="lane quiet" data-lane="${h(v.id)}" aria-label="${h(v.label + ' · ' + title)}">
+        <header class="lane-info"><div class="lane-name"><span class="mark">${h(v.label.replace(/^The /, '').slice(0, 1))}</span><h3>${h(v.label)}</h3>${v.priority === 1 ? '<span class="pri" title="Top priority">#1</span>' : ''}</div>${v.tagline && id === 'agents' ? `<p class="tagline">${h(v.tagline)}</p>` : ''}</header>
+        <div class="cards mini">${l.map(miniCard).join('')}</div>
+      </section>`,
+      )
+      .join('');
   const quiet = (id, title, note, ic, list) =>
     list.length
       ? `<section class="zone z-${id}" aria-label="${title}">
         <header class="zone-h">${icon(ic)}<h2>${title}</h2><span class="zh-n num">${list.length}</span><span class="zh-s">${note}</span></header>
-        ${by(list)
-          .map(
-            ([v, l]) => `<section class="lane quiet" data-lane="${h(v.id)}" aria-label="${h(v.label + ' · ' + title)}">
-            <header class="lane-info"><div class="lane-name"><span class="mark">${h(v.label.replace(/^The /, '').slice(0, 1))}</span><h3>${h(v.label)}</h3>${v.priority === 1 ? '<span class="pri" title="Top priority">#1</span>' : ''}</div>${v.tagline && id === 'agents' ? `<p class="tagline">${h(v.tagline)}</p>` : ''}</header>
-            <div class="cards mini">${l.map(miniCard).join('')}</div>
-          </section>`,
-          )
-          .join('')}
+        ${laneGroups(id, title, list)}
       </section>`
       : '';
-  const held = items().filter(waiting);
-  const voice=items().filter(i=>i.needsVoice && !waiting(i));
-  const rest = items().filter((i) => !calls.includes(i) && !waiting(i) && !voice.includes(i));
+  const drawer = (id, key, title, note, ic, list, isOpen) =>
+    list.length
+      ? `<details class="zone z-${id} z-drawer" data-drawer="${key}"${isOpen ? ' open' : ''}>
+        <summary class="zone-h">${icon(ic)}<h2>${title}</h2><span class="zh-n num">${list.length}</span><span class="zh-s">${note}</span><span class="zh-toggle">${isOpen ? 'Hide' : 'Show'}</span></summary>
+        ${laneGroups(id, title, list)}
+      </details>`
+      : '';
+  const archivedList = items().filter((i) => i.archived);
+  const active = items().filter((i) => !i.archived);
+  const held = active.filter(waiting);
+  const voice = active.filter((i) => i.needsVoice && !waiting(i));
+  const rest = active.filter((i) => !calls.includes(i) && !waiting(i) && !voice.includes(i));
+  const done = rest.filter((i) => role(i) === 'done');
   return (
     (needs ? `<section class="zone z-needs" aria-label="Needs you">${needs}</section>` : '') +
     quiet('voice','Needs your voice','The picture is ready. Record the final take.','play',voice) +
     (held.length ? '<section class="zone"><h2>Waiting for new cuts</h2><div class="cards c4">'+held.map(i=>callCard(i,false,false)).join('')+'</div></section>':'') +
     quiet('held', 'Still cooking', 'Here’s what’s missing.', 'lock', rest.filter((i) => role(i) === 'held')) +
     quiet('agents', 'Being worked on', 'Nothing you need to do.', 'bolt', rest.filter((i) => role(i) === 'agent')) +
-    quiet('done', 'Decided', 'Check drafts and scheduled posts here.', 'check', rest.filter((i) => role(i) === 'done'))
+    drawer('done', 'decided', 'Decided', 'Approved, scheduled and decided items stay tucked away here.', 'check', done, S.doneOpen) +
+    drawer('archived', 'archived', 'Archived', 'Hidden cuts stay here until you restore them.', 'box', archivedList, S.archivedOpen)
   );
 }
 function skeleton() {
@@ -498,8 +525,8 @@ async function commit(p) {
     load(true);
   }
 }
-async function undo() {
-  const p = [...S.pending.values()].at(-1);
+async function undo(item) {
+  const p = item ? S.pending.get(item.id) : [...S.pending.values()].at(-1);
   if (p) {
     window.clearTimeout(p.timer);
     S.pending.delete(p.item.id);
@@ -509,9 +536,11 @@ async function undo() {
     stage.refresh();
     return toast('Undone · nothing was saved', 'info');
   }
-  if (S.last && Date.now() < S.last.until) {
-    const { id, seq } = S.last;
-    S.last = null;
+  const target = item?.decision?.action === 'hold' ? {id:item.id,seq:item.decision.seq}
+    : S.last && (!item || S.last.id === item.id) && Date.now() < S.last.until && S.last;
+  if (target) {
+    const { id, seq } = target;
+    if (S.last?.id === id) S.last = null;
     try {
       await api('inbox/' + encodeURIComponent(id) + '/decision', { method: 'DELETE', headers: { 'If-Match': String(seq) } });
       toast('Undone · only this item changed', 'info');
@@ -587,7 +616,7 @@ function panel(title, body) {
 }
 const tools = [
   { id: 'needs', label: 'Needs you', hint: 'Everything waiting on you outside this page, in one list', icon: 'spark' },
-  { id: 'tour', label: 'Take the walkthrough', hint: 'An 8-step look around · open /tut any time', icon: 'spark' },
+  { id: 'tour', label: 'Take the walkthrough', hint: 'An 8-step look around · open /tut any time', keywords: 'start walkthrough tour', icon: 'spark' },
   { id: 'meta', label: 'Connect Facebook Page', hint: "Choose drafts or scheduling for a connected Facebook Page", icon: 'share' },
   { id: 'shared', label: 'Shared channel', hint: 'Episodes and cuts shared with collaborators, plus their notes', icon: 'share' },
   { id: 'artifacts', label: 'All files', hint: 'Every file this desk knows about', icon: 'grid' },
@@ -605,7 +634,7 @@ function paletteEntries(q) {
   for (const v of S.data?.verticals ?? []) if (match(v.label)) out.push({ kind: 'lane', id: v.id, label: v.label, hint: 'Channel', icon: 'grid' });
   for (const v of [['now', 'Now'], ...(S.data?.week?.dated ? [['week', 'Week']] : [])])
     if (match(v[1])) out.push({ kind: 'view', id: v[0], label: v[1], hint: 'View', icon: v[0] === 'week' ? 'calendar' : 'grid' });
-  for (const tool of tools) if ((!S.scope || tool.id === 'tour') && match(tool.label + ' ' + tool.hint)) out.push({ kind: 'tool', ...tool });
+  for (const tool of tools) if ((!S.scope || tool.id === 'tour') && match(tool.label + ' ' + tool.hint + ' ' + (tool.keywords ?? ''))) out.push({ kind: 'tool', ...tool });
   return out.slice(0, 40);
 }
 let palSel = 0;
@@ -828,7 +857,7 @@ function accept(i) {
   if (!i) return;
   if (!i.owner || status(i)) return openStage(i);
   const p = plan(i);
-  if (p.act === 'approve' && i.blocked) return toast(i.blocked, 'fail');
+  if (!p.act) return openStage(i);
   if (!armed(i, p.label)) return;
   decide(i, p.act, p.note);
 }
@@ -841,7 +870,7 @@ function explicit(i, action) {
     if (!armed(i, 'Approve ' + i.title)) return;
     return decide(i, 'approve');
   }
-  decide(i, 'hold', i.recommendation?.action === 'hold' ? i.recommendation.note : null);
+  if (!i.blocked) decide(i, 'hold', i.recommendation?.action === 'hold' ? i.recommendation.note : null);
 }
 
 document.addEventListener('click', (e) => {
@@ -863,6 +892,28 @@ document.addEventListener('click', (e) => {
       if(panel.open)take=recorder(panel.querySelector('section'),{projectId:id,pause:()=>video.pause(),sync:()=>load(true)});
     }).catch(()=>toast('Could not open the recorder.','fail'));
     return;
+  }
+  const arch = e.target.closest('[data-archive]');
+  if (arch) {
+    e.stopPropagation();
+    const card = arch.closest('[data-id]');
+    const i = card && byId(card.dataset.id);
+    if (!i) return;
+    arch.disabled = true;
+    const hide = arch.dataset.archive === 'hide';
+    return api('inbox/' + encodeURIComponent(i.id) + '/archive', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived: hide }),
+    })
+      .then(() => {
+        toast(hide ? 'Hidden in Archived · ' + i.title : 'Restored · ' + i.title, 'info');
+        return load(true);
+      })
+      .catch((err) => {
+        arch.disabled = false;
+        toast(err.message, 'fail');
+      });
   }
   const btn=e.target.closest('[data-draft]');
   if (btn) {
@@ -909,6 +960,7 @@ document.addEventListener('click', (e) => {
   select(i.id, false);
   if (t.dataset.do) {
     e.stopPropagation();
+    if (t.dataset.do === 'clear-hold' || t.dataset.do === 'undo-item') return undo(i);
     if (t.dataset.do === 'sendfix') {
       const note = c.querySelector('.fix-in')?.value?.trim() || i.recommendation?.note;
       if (note) decide(i, 'fix', note);
@@ -922,6 +974,15 @@ document.addEventListener('click', (e) => {
   }
   if (t.hasAttribute('data-open')) return openStage(i);
 });
+viewEl.addEventListener('toggle', (e) => {
+  const details = e.target;
+  if (!details?.matches?.('[data-drawer]')) return;
+  const openNow = !!details.open;
+  if (details.dataset.drawer === 'decided') S.doneOpen = openNow;
+  else if (details.dataset.drawer === 'archived') S.archivedOpen = openNow;
+  const toggleLbl = details.querySelector('.zh-toggle');
+  if (toggleLbl) toggleLbl.textContent = openNow ? 'Hide' : 'Show';
+}, true);
 viewEl.addEventListener('keydown', (e) => {
   if (!e.target.classList.contains('fix-in')) return;
   e.stopPropagation();

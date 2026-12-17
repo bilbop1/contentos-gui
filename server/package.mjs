@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, relative, isAbsolute } from 'node:pat
 import { createHash } from 'node:crypto';
 import { clean } from './voice.mjs';
 import { videoEvidence, packageReady } from './video-proof.mjs';
+import { isDeprecated } from './passes.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const text = v => typeof v === 'string' ? v.trim() : '';
@@ -69,10 +70,16 @@ export async function packageFor(it,item,files,receiptRoot) {
   const file = await sidecar(dir,stem,'package.json');
   const proof = await sidecar(dir,stem,['BLIND','COUNCIL','VERDICT.json'].join('-'));
   const p = file ?? it.package ?? {};
+  if (isDeprecated(file) || isDeprecated(it.package)) {
+    item._deprecated = true;
+    return;
+  }
   const post = item.post ?? {platform:video?'youtube':'facebook',gate:[]};
   const missing = [];
   const need = (ok,label) => {if (!ok) missing.push(label);};
   const media = item.master || item;
+  const issues = video && proof?.sha256 === media.hash && Array.isArray(proof.blockingIssues)
+    ? proof.blockingIssues.map(text).filter(Boolean) : [];
   const fingerprint = p.sha256 ?? p.mediaSha256;
   const matches = fingerprint === media.hash && (p.mediaSha256 == null || p.mediaSha256 === media.hash);
   need(!p.invalid && matches,'Match the package to this file');
@@ -150,10 +157,13 @@ export async function packageFor(it,item,files,receiptRoot) {
   if (file || it.package) {
     item.post = post;
     if (!item.modes.includes('post')) item.modes.push('post');
-    post.copyStatus = missing.length ? 'Still cooking' : 'Ready for approval';
+    post.copyStatus = missing.length || issues.length ? 'Still cooking' : 'Ready for approval';
   }
-  const signature = digest(JSON.stringify([item.id,item.hash,media.hash,post.platform,post.account,fields,comment,missing]));
-  item.package = {signature,evidence,attributionRequired:fields.attributionRequired,missing:[...new Set(missing)],ready:!missing.length};
+  const binding = [item.id,item.hash,media.hash,post.platform,post.account,fields,comment,missing];
+  if (issues.length) binding.push(issues);
+  const signature = digest(JSON.stringify(binding));
+  item.package = {signature,evidence,attributionRequired:fields.attributionRequired,missing:[...new Set(missing)],issues,
+    ready:!missing.length && !issues.length};
 }
 
 export function applyPackage(item,decision) {
@@ -174,13 +184,13 @@ export function applyPackage(item,decision) {
   if (item.decision && item.decision.action !== 'approve') item.owner=false;
   if (!ready) {
     item.owner = false;
-    item.blocked ||= pack.missing[0];
+    item.blocked ||= pack.issues?.[0] || pack.missing[0];
     item.status = {tone:'hold',label:item.needsVoice?'Needs your voice':'Still cooking'};
     item.perimeter = false;
-    item.receipt = pack.missing[0];
-    item.verdict = pack.missing.join(' · ').slice(0,240);
+    item.receipt = item.blocked;
+    item.verdict = pack.issues?.[0] || pack.missing.join(' · ').slice(0,240);
     if (cut) Object.assign(cut,{label:item.status.label,state:'cooking',blocked:true,reason:item.receipt});
-    if (item.recommendation?.action === 'approve') item.recommendation = {action:'hold',label:'Wait for the changes',why:item.receipt,note:item.receipt};
+    if (item.recommendation?.action !== 'fix') delete item.recommendation;
   } else if (!item.decision) {
     item.owner = true;
     item.status = {tone:'pass',label:cut?'Ready to watch':'Ready to review'};

@@ -15,9 +15,9 @@ export async function uploadVideo({ platform, access, file, title, caption, acco
   if (platform === 'youtube') {
     check(['private','unlisted'].includes(draftPrivacy),'Choose Unlisted or Private.',400);
     const upload = 'https://www.googleapis.com/upload/youtube/v3/';
-    const init = await call(upload + 'videos?part=snippet,status&uploadType=resumable',{
+    const init = await call(upload + 'videos?part=snippet,status&uploadType=resumable' + (mode === 'draft' ? '&notifySubscribers=false' : ''),{
       method:'POST', headers:{ ...auth,...headers,'X-Upload-Content-Type':'video/mp4','X-Upload-Content-Length':String(size) },
-      body:JSON.stringify({ snippet:{ title,description:caption,tags,categoryId }, status:{ selfDeclaredMadeForKids:madeForKids === true, privacyStatus:mode === 'live' ? 'public' : draftPrivacy } }),
+      body:JSON.stringify({ snippet:{ title,description:caption,tags,categoryId }, status:{ selfDeclaredMadeForKids:madeForKids, privacyStatus:mode === 'live' ? 'public' : draftPrivacy } }),
     });
     const location = official(platform,init.headers.get('location'));
     check(location.hostname !== 'oauth2.googleapis.com' && location.pathname.startsWith('/upload/'), 'Unexpected video address.',403);

@@ -203,7 +203,7 @@ function shelf(t, edit = (x) => x) {
         status: { tone: 'fail', label: 'Blocked' },
         receipt: "The caption isn't written yet.",
         verdict: "Can't approve this one yet. The caption isn't written yet.",
-        recommendation: { action: 'hold', label: "Hold it until that's fixed", why: 'It can be approved as soon as that check passes.', note: 'Holding until the failing check is fixed.' },
+        recommendation: { action: 'fix', label: 'Finish the caption', why: 'The photo needs a caption.', note: 'Write the caption for this photo.' },
         post: { platform: 'facebook', account: 'Harbor Kitchen', copyStatus: "Caption isn't written yet", provenance: 'Our own photo.', gate: [{ rule: 'Caption wording', tone: 'hold', note: "The caption isn't written yet." }] },
       },
     ],
@@ -278,6 +278,16 @@ test('plain talk passes, so rewording a line never trips the guard', () => {
   for (const line of HUMAN) assert.deepEqual(jargon(line), [], 'false alarm on: ' + line);
   assert.ok(clean('') && clean(undefined) && clean(null));
   assert.equal(clean('Gate hold'), false);
+});
+
+test('review issues use plain words on the card and keep the original for confirmation',()=>{
+  const {checklist}=require('../studio/ui.mjs');
+  const item={id:'film',package:{issues:['No complete both-order review.']}};
+  assert.match(checklist(item),/No complete review in both viewing orders\./);
+  assert.equal(item.package.issues[0],'No complete both-order review.');
+  none(audit({items:[item]}));
+  item.package.issues.push('Clear the live replay rehearsal?');
+  assert.equal(audit({items:[item]})[0].path,'items[film].package.issues[1]');
 });
 
 test('a generated /api/inbox speaks plainly in every owner-facing field', async (t) => {
