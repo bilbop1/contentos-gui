@@ -1,3 +1,4 @@
+import { canApprove, serveOwner } from './approval.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { imported } from './partner-import.mjs';
@@ -94,6 +95,7 @@ export function createDesk(
     readPortfolio = portfolio(config),
     now = Date.now,
     serveHost,
+    approvalOwner,
     editCapture,
     editInterpreter,
     editReceiver,
@@ -122,6 +124,7 @@ export function createDesk(
         .map((p) => sharedChannel(p, s.media).catch(() => ({ id: p.id, label: p.label, unavailable: true }))),
     );
   }
+  db.cuts.configure(config.leadDelivery?.database);
   const cutVersion = index => createHash('sha256').update(JSON.stringify([
     db.cuts.revision(),[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
   ])).digest('hex');
@@ -130,6 +133,7 @@ export function createDesk(
       s = JSON.parse(row.body);
     const index = await shelf.list(refresh);
     const others = await shared(s);
+    db.cuts.refresh();
     const local = db.channels().filter(c=>!index.verticals.some(v=>v.id===c.id));
     const result = {
       rev: row.rev,
@@ -178,8 +182,9 @@ export function createDesk(
     receiveLead: editReceiver,
     respondWithinMs: editRespondMs,
     preview: editPreview,
-    onUpstream: (p, reason) => {
-      if (p.item && p.hash) db.cuts.record({id:p.item, hash:p.hash, master:p.master},'working',reason,'owner',now());
+    observe: db.cuts.observe,
+    onUpstream: (p, note) => {
+      if (p.item && p.hash) db.cuts.record({id:p.item, hash:p.hash, master:p.master},'queued',note.said || note.ask,'owner',now(),null,note.clientRequestId);
     },
     shelf: {
       items: async (refresh=false) => {
@@ -242,10 +247,12 @@ export function createDesk(
         return res.end();
       }
       const viaServe = hosts.includes(host) && req.headers['x-forwarded-proto'] === 'https';
-      const expected = viaServe ? 'https://' + host : 'http://' + local;
+      const localDecision = isLocalhost && req.method === 'POST' &&
+        /^\/api\/(inbox\/[^/]+\/(decide|approve-only)|cut-status|cut-ping)$/.test(req.url);
+      const expected = viaServe ? 'https://' + host : 'http://' + (localDecision ? host : local);
       requireValue(
         req.socket.remoteAddress === config.server.host &&
-          (host === local || viaServe) &&
+          (host === local || localDecision || viaServe) &&
           (origin === undefined || origin === expected),
         'Unexpected host or origin.',
         403,
@@ -284,6 +291,21 @@ export function createDesk(
         [kind, id, action] = path;
       if (name === 'api/cut-version' && method === 'GET')
         return json({ version:cutVersion(await shelf.list()) });
+      if (name==='api/cut-status' || name==='api/cut-ping') {
+        requireValue(method==='POST' && canApprove(req,port,hosts,approvalOwner),'Use your own signed-in device.',403);
+        const input=await body(req);
+        requireValue(input && typeof input.clientRequestId==='string' && input.clientRequestId &&
+          typeof input.itemId==='string' && /^[a-f0-9]{64}$/.test(input.sha256),'Choose the exact note and cut.');
+        const item=(await decisions(true)).items.find(i=>i.id===input.itemId && i.hash===input.sha256);
+        requireValue(item?.cut && !item.archived && item.cut.history.some(r=>r.clientRequestId===input.clientRequestId &&
+          r.sha256===item.hash),'This note does not match the current cut.',409);
+        if (name==='api/cut-ping') await edit.outbox.ping(input);
+        else await edit.outbox.acknowledge(input,row=>{
+          const reason=[row.reason,row.waitingOn && 'Waiting on '+row.waitingOn].filter(Boolean).join(' · ');
+          db.cuts.record(item,row.status,reason,'lead',row.acknowledgedAt,row.activeWorker,row.clientRequestId);
+        });
+        return json({ok:true});
+      }
       if (name === 'api/item-states' || name === 'api/item-state') {
         requireValue(!viaServe && !req.headers['x-forwarded-proto'] && !req.headers['x-forwarded-for'] &&
           !req.headers.forwarded,'Check cut status on this computer.',403);
@@ -298,11 +320,12 @@ export function createDesk(
         const input = await body(req);
         requireValue(input && typeof input.itemId === 'string' && typeof input.sha256 === 'string' &&
           /^[0-9a-f]{64}$/i.test(input.sha256),'Choose a video and its exact file.');
-        requireValue(typeof input.reason === 'string' && input.reason.trim() && input.reason.length <= 240 &&
+        requireValue(typeof input.reason === 'string' && input.reason.trim() && input.reason.length <= 20000 &&
           clean(input.reason) && (input.activeWorker == null || (typeof input.activeWorker === 'string' &&
-          input.activeWorker.length <= 60 && clean(input.activeWorker))),'Give a short, plain reason.');
+          input.activeWorker.length <= 1024 && clean(input.activeWorker))),'Give a short, plain reason.');
         const item = (await decisions(true)).items.find(i=>i.cut && (i.id === input.itemId || i.projectId === input.itemId));
         requireValue(item && item.hash === input.sha256.toLowerCase(),'That cut changed. Check the latest file.',409);
+        requireValue(input.state!=='working' || input.activeWorker?.trim(),'Give the thread or task ID.');
         db.cuts.record(item,input.state,input.reason,input.updatedBy ?? 'lead',now(),input.activeWorker);
         return json((await decisions()).items.find(i=>i.id===item.id).cut);
       }
@@ -505,6 +528,9 @@ export function createDesk(
         }
         const expected = req.headers['if-match'];
         const input = await body(req);
+        if (input?.action === 'approve')
+          requireValue(canApprove(req, port, hosts, approvalOwner),
+            'Open ContentOS GUI locally or through your own signed-in Tailscale device to approve.', 403);
         const item = (await decisions(action==='approve' || input?.action==='approve')).items.find((i) => i.id === id);
         requireValue(item, 'No such item.', 404);
         if (action==='approve') requireValue(!item.blocked && packageReady(item),'Finish the package before approval.',409);
@@ -530,7 +556,6 @@ export function createDesk(
         requireValue(act !== 'approve' || !item.blocked, item.blocked ?? '', 409);
         const approval = act==='approve' && item.package;
         if (act==='approve' && (item.source==='artifact' || approval)) {
-          requireValue(!viaServe && req.headers['content-type']?.split(';')[0]==='application/json','Approve from this computer.',403);
           requireValue(packageReady(item) && input.plan===item.plan && input.hash===item.hash && input.packageHash===approval.signature &&
             item.cut?.state!=='posted','Review the latest file and upload details.',409);
         }
@@ -647,6 +672,10 @@ export function createDesk(
   server.on('close', meta.close);
   server.on('close', videos.close);
   server.once('listening', edit.startDelivery);
+  server.once('listening', ()=>{
+    const timer=setInterval(db.cuts.refresh,5000).unref();
+    server.once('close',()=>clearInterval(timer));
+  });
   server.on('close', edit.close);
   // Only the live entry point starts the timer. Tests and scratch servers never dispatch.
   server.checkComments=meta.dueComments;
@@ -698,7 +727,9 @@ if (isMain(import.meta.url)) {
     console.error('Choose a valid port between 1 and 65535.');
     process.exit(1);
   }
-  const desk = createDesk(undefined, { config, serveHost: process.env.CONTENTOS_SERVE_HOST });
+  const serveHost = process.env.CONTENTOS_SERVE_HOST;
+  const approvalOwner = serveOwner(serveHost === undefined ? config.server.allowedHosts : [serveHost]);
+  const desk = createDesk(undefined, { config, serveHost, approvalOwner });
   desk.on('error', (err) => {
     if (err?.code === 'EADDRINUSE') {
       console.error(

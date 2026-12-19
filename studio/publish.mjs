@@ -238,7 +238,7 @@ export async function publishPanel(root, item, s) {
     const anyway = q('[data-override]');
     const incomplete = item.kind === 'video' && item.package?.signature && item.master !== null &&
       !item.cut?.rejected && !['posted','rejected'].includes(item.cut?.state) &&
-      (item.package.ready === false || ['working','fixing'].includes(item.cut?.state));
+      (item.package.ready === false || ['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state));
     let busy = false;
     function reset() {
       const p = target();

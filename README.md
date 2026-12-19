@@ -11,10 +11,10 @@ A calm, **local-only** review desk, timeline/voice editor, and upload-ready gate
 Requires **Node.js 24+**, plus **FFmpeg** and **FFprobe** on `PATH` for `/edit` video inspection, thumbnails, and timeline exports.
 Optional local browser voice-to-text uses **Python 3.10+** with `pip install -r requirements.txt` (`faster-whisper`). Nothing downloads silently: with your explicit consent, set `CONTENTOS_ALLOW_WHISPER_DOWNLOAD=1` in your shell and run `python -B server/voice_window.py --download-model` once to cache the offline `base.en` speech model locally.
 
-Run each command on its own line (works in Windows PowerShell 5.1, cmd, bash, and zsh; use `npm install --ignore-scripts` only if `package-lock.json` is absent):
+Copy this repository's HTTPS clone URL from the green Code menu. Replace the entire placeholder including brackets. Run each command on its own line (works in Windows PowerShell 5.1, cmd, bash, and zsh; use `npm install --ignore-scripts` only if `package-lock.json` is absent):
 
 ```text
-git clone https://github.com/bilbop1/contentos-gui.git
+git clone <HTTPS-URL-from-the-Code-menu>
 cd contentos-gui
 npm ci --ignore-scripts
 npm run setup
@@ -29,7 +29,7 @@ Then open **[http://127.0.0.1:4178/](http://127.0.0.1:4178/)**.
 
 ## Using ContentOS GUI with `proof-loop` (for beginners)
 
-ContentOS GUI plugs straight into **[proof-loop](https://github.com/bilbop1/proof-loop)** so a coding agent can help organize projects, verify cuts, and keep work clean without running wild.
+ContentOS GUI plugs straight into **proof-loop** so a coding agent can help organize projects, verify cuts, and keep work clean without running wild.
 
 - **Want the full paste-ready beginner setup (tuned for a standard $20 single-chat plan)?** Open **[docs/QUICKSTART-PROMPT.md](docs/QUICKSTART-PROMPT.md)** and paste it straight into your local coding agent.
 - **Calm 2-step flow:**
@@ -39,7 +39,7 @@ ContentOS GUI plugs straight into **[proof-loop](https://github.com/bilbop1/proo
 ### Short starter prompt
 
 ```text
-Help me set up https://github.com/bilbop1/proof-loop and https://github.com/bilbop1/contentos-gui in lean mode (single chat).
+Help me set up proof-loop and ContentOS GUI using the public clone_url fields at https://api.github.com/repositories/1494395767 and https://api.github.com/repositories/1500227969 respectively in lean mode (single chat).
 Ask me Yes/No BEFORE installing Git/Node 24+/FFmpeg/faster-whisper, downloading the base.en voice model, or running npm ci --ignore-scripts, BEFORE scanning any other folders, and separately BEFORE reading recent AI sessions.
 Start in proof-loop Stage 1 (First Win) inside this folder, leave all connectors/reminders/auto-schedules off, and open http://127.0.0.1:4178/ once started.
 Ask before pushing to GitHub or enabling any external account.

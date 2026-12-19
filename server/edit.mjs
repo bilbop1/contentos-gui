@@ -60,7 +60,7 @@ export function playbackMatch(text, script) {
   return [...runs(text)].some(line => known.has(line));
 }
 
-export function editStudio({ config, dir, now = Date.now, receiveLead, capture, shelf, onUpstream, interpreter, respondWithinMs = 10000, preview = true, brain = null }) {
+export function editStudio({ config, dir, now = Date.now, observe, receiveLead, capture, shelf, onUpstream, interpreter, respondWithinMs = 10000, preview = true, brain = null }) {
   const home = join(dir, 'edit-studio');
   mkdirSync(home, { recursive: true });
   const tools = config.tools;
@@ -504,7 +504,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     }
     if (broadcast) send('lead_delivery', { projectId: row.projectId, itemId: row.itemId, ...receipt(row) });
   }
-  const outbox = leadOutbox({ home, queue, now, projectReceipt, route: config.leadDelivery, receive: receiveLead });
+  const outbox = leadOutbox({ home, observe, queue, now, projectReceipt, route: config.leadDelivery, receive: receiveLead });
 
   // Every accepted set of notes is written down before anything is done with it. The recorder
   // hands its audio over exactly once, and the playhead reports only live for five minutes, so
@@ -701,7 +701,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
 
   async function yap(input, selected = null) {
     requireValue(input && typeof input === 'object', 'Expected notes.', 400);
-    const text = typeof input.text === 'string' ? input.text.trim().slice(0, 20000) : '';
+    const text = typeof input.text === 'string' ? input.text.trim() : '';
     const source = ['external-deck', 'autocapture', 'manual'].includes(input.source) ? input.source : 'manual';
     const at = now();
     const ws = Number.isFinite(input.windowStartMs) ? input.windowStartMs : at,
@@ -720,7 +720,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
     const session = selected ?? (seen && has(seen.s) ? seen.s : [...sessions.values()].filter(has).sort((a, b) => b.samples.at(-1).wall - a.samples.at(-1).wall)[0]);
     const segments = (Array.isArray(input.segments) ? input.segments : [])
       .filter((s) => s && typeof s.text === 'string' && s.text.trim() && Number.isFinite(s.startWallMs))
-      .map((s) => ({ spoken: true, start: s.startWallMs, end: Number.isFinite(s.endWallMs) && s.endWallMs > s.startWallMs ? s.endWallMs : s.startWallMs, text: s.text.trim().slice(0, 2000) }));
+      .map((s) => ({ spoken: true, start: s.startWallMs, end: Number.isFinite(s.endWallMs) && s.endWallMs > s.startWallMs ? s.endWallMs : s.startWallMs, text: s.text.trim() }));
     if (!segments.length) segments.push({ spoken: false, start: at, end: at, text });
     // Lined up now, while the playhead reports are still in memory.
     // The watch since the last job, or failing that the watch as a whole.
@@ -855,7 +855,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
         if (i.kind === 'upstream' || i.brief || i.status === 'upstream_flagged') {
           // Anything the lead has to act on is staged right away, so it can never be lost.
           marker.stagedAt = at;
-          const note = prepare({ at, hash:p.hash, projectId: p.id, title: p.title, videoTime: say(marker.t), ask: i.intent, brief: i.brief || i.diffSummary, said: i.rawText, jobId, itemId: i.id }, config.leadDelivery);
+          const note = prepare({ at, cutId:p.item, hash:p.hash, projectId: p.id, title: p.title, videoTime: say(marker.t), ask: i.intent, brief: i.brief || i.diffSummary, said: i.rawText, jobId, itemId: i.id }, config.leadDelivery);
           leads.push(note);
           Object.assign(marker, receipt(note), { status: 'upstream_flagged' });
           tell(i, { ...receipt(note), status: 'upstream_flagged' });
@@ -864,7 +864,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
       }
       tl.markers = tl.markers.slice(-200);
       await outbox.stage(leads);
-      if (leads.length && config.leadDelivery) onUpstream?.(p, leads[0].said || leads[0].ask);
+      if (config.leadDelivery) for (const note of leads) onUpstream?.(p,note);
       if (items.length) await commit(p, tl, before);
       const applied = items.some(i => i.localApplied) || (!leads.length && !!left.length);
       // What the model never got to read stays saved, lined up, for Retry.
@@ -1467,7 +1467,7 @@ export function editStudio({ config, dir, now = Date.now, receiveLead, capture, 
         await checksum(row.path) !== meta.exportHash) return null;
     return row.path;
   }
-  return { handle, exported, close, startDelivery: outbox.start, heartbeat, active, yap, projects, timeline, project, smooth };
+  return { handle, exported, close, outbox, startDelivery: outbox.start, heartbeat, active, yap, projects, timeline, project, smooth };
 }
 
 // The lighter copy: same frames at the same times, a keyframe every 12 frames and no B-frames,

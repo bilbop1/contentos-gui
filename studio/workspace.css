@@ -248,13 +248,13 @@
 .cut-stamp[data-cut=working]:before { box-shadow:0 0 0 3px color-mix(in oklch,var(--ink) 18%,transparent) }
 [data-room-stamp] { margin-inline-start:12px }
 [data-cut-info]:empty { display:none }
-.cut-alert,.with-rail .card.sent-card,.episode-list .episode:is([data-cut=working],[data-cut=rejected]) {
+.cut-alert,.with-rail .card.sent-card,.episode-list .episode:is([data-cut=working],[data-cut=rejected],[data-cut=paused],[data-cut=queued],[data-cut=awaiting_pickup],[data-cut=done]) {
   background:color-mix(in oklab,var(--ink) 13%,var(--s1));border:1px solid color-mix(in oklab,var(--ink) 46%,var(--line));
   box-shadow:none;color:var(--tx)
 }
-.episode-list .episode.on:is([data-cut=working],[data-cut=rejected]) { border-color:var(--ink) }
+.episode-list .episode.on:is([data-cut=working],[data-cut=rejected],[data-cut=paused],[data-cut=queued],[data-cut=awaiting_pickup],[data-cut=done]) { border-color:var(--ink) }
 .episode-list .episode[data-cut] small,.cut-history b,.cut-alert b,.sent-body span { color:var(--ink) }
-.episode-list .episode:is([data-cut=working],[data-cut=rejected]) img,.sent-art img {filter:saturate(.42);opacity:.68}
+.episode-list .episode:is([data-cut=working],[data-cut=rejected],[data-cut=paused],[data-cut=queued],[data-cut=awaiting_pickup],[data-cut=done]) img,.sent-art img {filter:saturate(.42);opacity:.68}
 .sent-card {border-radius:11px;overflow:hidden}
 .sent-card a { display:block;color:inherit;text-decoration:none;flex:1 }
 .sent-art { display:block;width:100%;flex:none;position:relative;aspect-ratio:16/9;background:#111;overflow:hidden }
@@ -354,3 +354,6 @@
 .public-confirm h2,.public-confirm p {margin-block:14px}
 .public-confirm [data-step] {margin-inline-start:8px;border-color:var(--warn)}
 .public-confirm button:focus-visible {outline:2px solid var(--ac-hi);outline-offset:3px}
+
+.cut-history [data-cut=paused] b {color:var(--mute)}
+.cut-history p {white-space:pre-wrap}

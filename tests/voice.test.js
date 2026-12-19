@@ -653,7 +653,9 @@ test('the real desk on this machine speaks plainly, straight from its own adapte
   // A question for the owner always says what approving does, and never asks about a rehearsal.
   for (const item of raw.items.filter((i) => i.owner && i.perimeter)) {
     assert.match(item.receipt, /\?$/, item.id);
-    assert.match(item.verdict, /doesn't (upload|post)/, item.id);
+    // Connected YouTube channels can save a private draft on approval.
+    assert.match(item.verdict, /doesn't (upload|post)|Approving saves a private draft on YouTube\.$/, item.id);
+    assert.doesNotMatch(item.verdict, /approving [^.]*\b(public|unlisted)\b/i, item.id);
     assert.doesNotMatch(JSON.stringify([item.receipt, item.verdict, item.recommendation, item.ifSkipped]), /rehears/i, item.id);
   }
   for (const item of raw.items) {

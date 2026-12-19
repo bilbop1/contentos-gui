@@ -75,7 +75,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
   function incompleteDraft(item) {
     return item?.kind === 'video' && item.master !== null && !item.cut?.rejected &&
       !['posted','rejected'].includes(item.cut?.state) &&
-      (item.package?.ready === false || ['working','fixing'].includes(item.cut?.state));
+      (item.package?.ready === false || ['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state));
   }
   async function publish(action,input) {
     const { platform,channel,account } = input;
@@ -109,7 +109,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     const checkCut = digest => {
       if (override) {
         check(cutRevision === cuts?.revision?.(), 'The cut changed. Check it again.',409);
-        if (['working','fixing'].includes(item.cut?.state)) return;
+        if (['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state)) return;
       }
       check((override || !item.cut?.blocked) && ![item.hash,item.master?.hash,digest]
         .some(h=>h && cuts?.blocked(item.id,h)), 'This cut was sent back. Wait for a new file.',409);

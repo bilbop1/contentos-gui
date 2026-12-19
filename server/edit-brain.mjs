@@ -66,14 +66,15 @@ export function planByRules(groups) {
   for (const g of groups) {
     let talk = null;
     for (const line of g.lines) {
-      for (const part of clauses(line.text)) {
+      const parts = clauses(line.text);
+      for (const part of parts) {
         const note = understand(part);
         if (!note) continue;
         if (note.op === 'talk') {
           talk ??= { lines: g.lines.map((l) => l.n), at: g.t, raw: g.text, title: null, ops: [], talk: [], lead: '' };
           talk.talk.push(part);
           if (!notes.includes(talk)) notes.push(talk);
-        } else notes.push({ lines: [line.n], at: note.at ?? line.t, raw: part, title: null, ops: [{ ...note, atSec: note.at ?? line.t }], lead: '' });
+        } else notes.push({ lines: [line.n], at: note.at ?? line.t, raw: parts.length === 1 ? line.text : part, title: null, ops: [{ ...note, atSec: note.at ?? line.t }], lead: '' });
       }
     }
   }

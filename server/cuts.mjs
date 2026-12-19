@@ -1,10 +1,22 @@
 import { requireValue } from './model.mjs';
-import { clean } from './voice.mjs';
+import { DatabaseSync } from 'node:sqlite';
 
-const labels = { ready:'Ready to watch', working:'Being fixed', rejected:'Sent back', approved:'Approved', posted:'Posted', archived:'Archived' };
-const held = state => state === 'working' || state === 'rejected';
-const plain = (value, fallback) => typeof value === 'string' && clean(value)
-  ? value.replace(/\s+/g,' ').trim().slice(0,240) || fallback : fallback;
+const labels = { queued:'Waiting to send', awaiting_pickup:'Sent — waiting for agent', paused:'Paused', done:'Changes finished · waiting for a new cut', ready:'Ready to watch', working:'Being fixed', rejected:'Sent back', approved:'Approved', posted:'Posted', archived:'Archived' };
+const held = state => ['working','rejected','queued','awaiting_pickup','paused','done'].includes(state);
+
+export function workerStatus(database, worker) {
+  if (!worker?.trim()) return 'missing';
+  if (!database) return 'unknown';
+  let db;
+  try {
+    db = new DatabaseSync(database, {readOnly:true,timeout:150});
+    return db.prepare(`SELECT r.status FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+      WHERE t.deleted_at IS NULL AND (r.thread_id=? OR r.run_id=?)
+      ORDER BY r.ordinal DESC LIMIT 1`).get(worker,worker)?.status ?? 'unknown';
+  } catch { return 'unknown'; }
+  finally { db?.close(); }
+}
 
 // Append only. An episode can be in progress while the underlying cut remains rejected.
 export function cutLedger(db) {
@@ -15,14 +27,54 @@ export function cutLedger(db) {
     CREATE INDEX IF NOT EXISTS cut_item ON cut_events(itemId,sha256,seq);
     CREATE INDEX IF NOT EXISTS cut_master ON cut_events(itemId,master);
     CREATE INDEX IF NOT EXISTS cut_sha ON cut_events(sha256,seq);`);
+  if (!db.prepare('PRAGMA table_info(cut_events)').all().some(c=>c.name==='clientRequestId'))
+    db.exec('ALTER TABLE cut_events ADD COLUMN clientRequestId TEXT');
+  let database, notes = new Map(), generation = 0, workers = new Map();
+  const observe = (list) => {
+    notes = new Map(list.map(r=>[r.clientRequestId,r]));
+    generation++;
+  };
+  const refresh = () => {
+    const next = new Map();
+    for (const {activeWorker:id} of db.prepare(`SELECT DISTINCT activeWorker FROM cut_events
+      WHERE state='working' AND activeWorker IS NOT NULL`).all()) {
+      const status = workerStatus(database,id);
+      next.set(id,status);
+      if (workers.get(id)!==status) generation++;
+    }
+    workers = next;
+  };
+  function present(row, latest) {
+    const r = {...row,label:labels[row.state]};
+    const note = notes.get(r.clientRequestId);
+    if (r.state==='queued' && note?.deliveryStatus==='delivered') {
+      r.state='awaiting_pickup';
+      r.label=labels[r.state];
+      if (note.acknowledgedAt) r.label='Feedback received';
+      else if (note.reminderId) {
+        r.label='Waiting — no agent picked this up yet';
+        r.canPing=true;
+      }
+    }
+    if (r.state==='working') {
+      const status = workers.get(r.activeWorker) ?? workerStatus(database,r.activeWorker);
+      if (!['running','starting','preparing'].includes(status) || !latest) {
+        r.state='paused';
+        if (r.reason===labels.working) r.reason='Work was requested.';
+        r.label=!latest && r.activeWorker ? 'Earlier work' : status==='missing' ? 'Paused · no worker active'
+          : status==='unknown' ? 'Paused · could not confirm activity' : 'Paused · worker stopped';
+      }
+    }
+    return r;
+  }
   const history = db.prepare('SELECT * FROM cut_events WHERE itemId=? ORDER BY seq DESC');
   const watchedBySha = db.prepare(`SELECT * FROM cut_events WHERE itemId LIKE 'folder-%' AND (sha256=? OR master=?) ORDER BY seq DESC`);
-  const insert = db.prepare('INSERT INTO cut_events VALUES(NULL,?,?,?,?,?,?,?,?) RETURNING *');
+  const insert = db.prepare('INSERT INTO cut_events VALUES(NULL,?,?,?,?,?,?,?,?,?) RETURNING *');
   const revision = db.prepare('SELECT coalesce(max(seq),0) AS n FROM cut_events');
   const stop = db.prepare(`SELECT 1 FROM cut_events WHERE itemId=? AND (sha256=? OR master=?)
-    AND state IN ('working','rejected') LIMIT 1`);
+    AND state IN ('working','rejected','queued','awaiting_pickup','paused','done') LIMIT 1`);
   const stopWatchedSha = db.prepare(`SELECT 1 FROM cut_events WHERE itemId LIKE 'folder-%' AND (sha256=? OR master=?)
-    AND state IN ('working','rejected') LIMIT 1`);
+    AND state IN ('working','rejected','queued','awaiting_pickup','paused','done') LIMIT 1`);
   const aliasesOf = (item) => {
     const extra = Array.isArray(item?._legacyIds) ? item._legacyIds : Array.isArray(item?.legacyIds) ? item.legacyIds : [];
     return [...new Set([item?.id, ...extra].filter((x) => typeof x === 'string' && x))];
@@ -47,7 +99,7 @@ export function cutLedger(db) {
     if (watched && stopWatchedSha.get(hash, hash)) return true;
     return false;
   };
-  function record(item, state, reason, updatedBy, at, activeWorker = null) {
+  function record(item, state, reason, updatedBy, at, activeWorker = null, clientRequestId = null) {
     requireValue(typeof state === 'string' && Object.hasOwn(labels,state) && ['owner','lead','verifier'].includes(updatedBy),'Check the status and who changed it.');
     const id = item.id, hash = item.hash, master = item.master?.hash ?? null;
     requireValue(typeof id === 'string' && /^[a-f0-9]{64}$/.test(hash),'Check the video file.');
@@ -56,10 +108,10 @@ export function cutLedger(db) {
     const prev = rowsFor(item).find((r) => r.sha256 === hash) ?? null;
     requireValue(held(state) || state === 'archived' || !blocked(id, hash, aliases, watched),'This cut needs a new file before it can go back for review.',409);
     requireValue(!prev || prev.state !== 'posted' || state === 'posted' || held(state) || state === 'archived','This cut was already posted.',409);
-    const text = plain(reason, state === 'working' ? 'Changes requested' : labels[state]);
-    const worker = state === 'working' ? plain(activeWorker,null)?.slice(0,60) ?? null : null;
-    if (prev?.itemId === id && prev.state === state && prev.reason === text && prev.activeWorker === worker && prev.master === master) return prev;
-    return insert.get(id,hash,master,state,text,at,updatedBy,worker);
+    const text = typeof reason==='string' && reason.trim() ? reason : labels[state];
+    const worker = state === 'working' ? activeWorker?.trim() || null : null;
+    if (prev?.itemId === id && prev.state === state && prev.reason === text && prev.activeWorker === worker && prev.master === master && prev.clientRequestId === clientRequestId) return prev;
+    return insert.get(id,hash,master,state,text,at,updatedBy,worker,clientRequestId);
   }
   function describe(item, at, decisionHash) {
     const aliases = aliasesOf(item).slice(1);
@@ -71,16 +123,16 @@ export function cutLedger(db) {
     // upstream note or explicit state change may permanently block its bytes.
     if (!prev && !isBlocked) {
       const act = decisionHash === item.hash ? item.decision?.action : null;
-      const initial = act === 'fix' ? 'working' : act === 'approve' ? 'approved' : 'ready';
+      const initial = act === 'fix' ? 'paused' : act === 'approve' ? 'approved' : 'ready';
       record(item,initial,act && item.decision?.note,initial === 'ready' ? 'verifier':'owner',item.decision?.at ?? at);
     }
     const rows = rowsFor(item);
     const current = rows.find(r=>r.sha256 === item.hash) ?? rows.find(r=>r.master === item.hash);
     const rejected = rows.some(r=>r.sha256 === item.hash && r.state === 'rejected');
     const state = current.state === 'archived' ? 'archived' : isBlocked && !held(current.state) ? 'rejected' : current.state;
-    return { ...current, itemId:item.id, sha256:item.hash, state, label:labels[state], rejected,
+    return { ...present({...current,state},true), itemId:item.id, sha256:item.hash, rejected,
       blocked:isBlocked || blocked(item.id,item.master?.hash,aliases,watched),
-      history:rows.map(r=>({...r,label:labels[r.state]})) };
+      history:rows.map(r=>present(r,r.seq===current.seq)) };
   }
   function unarchive(item, updatedBy, at) {
     const rows = rowsFor(item).filter(r => r.sha256 === item.hash);
@@ -88,7 +140,7 @@ export function cutLedger(db) {
     const prior = rows.find(r => r.state !== 'archived');
     const target = prior?.state ?? 'ready';
     const reason = prior?.reason ?? labels[target];
-    return record(item, target, reason, updatedBy, at, prior?.activeWorker ?? null);
+    return record(item, target, reason, updatedBy, at, prior?.activeWorker ?? null, prior?.clientRequestId);
   }
   function decorate(item, at, decisionHash) {
     if (item.kind !== 'video' || !item.hash) return;
@@ -115,11 +167,11 @@ export function cutLedger(db) {
     }
     if (held(cut.state) && item.decision?.action === 'approve') item.decision = null;
     item.owner = false;
-    item.status = { label:cut.label, tone:cut.state === 'working' ? 'hold' : cut.state === 'rejected' ? 'fail' : 'info' };
+    item.status = { label:cut.label, tone:held(cut.state) && cut.state !== 'rejected' ? 'hold' : cut.state === 'rejected' ? 'fail' : 'info' };
     item.receipt = cut.reason;
     item.verdict = cut.label + ' · ' + cut.reason;
     delete item.recommendation;
     delete item.ifSkipped;
   }
-  return { record, unarchive, decorate, blocked, revision:()=>revision.get().n };
+  return { record, unarchive, decorate, blocked, observe, refresh, configure:path=>{database=path;}, revision:()=>revision.get().n+':'+generation };
 }

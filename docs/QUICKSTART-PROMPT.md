@@ -15,6 +15,8 @@ Hey! Please help me set up ContentOS GUI and proof-loop on my computer in lean m
 
 Start with a warm, plain-English hello, check that you have local terminal and file access (if we are in a browser-only web chat with no local access, tell me in one friendly sentence to open T3 Code or another local coding agent on my computer and stop), and walk me through Steps 1 to 5 below one consent gate at a time. Run every terminal command on its own separate line without `&&` or Unix-only `VAR=value cmd` prefixes so everything works cleanly in Windows PowerShell 5.1, cmd, bash, and zsh:
 
+If I already have a ContentOS GUI checkout, use it in place of contentos-gui throughout these steps. Skip the duplicate clone and preserve my existing configuration. Treat local/ paths as relative to that checkout.
+
 Step 1 - Check tools, clone, and open ContentOS GUI (Consent Gate 1):
 - Check whether these local tools are already installed:
   - Git and Node.js 24+ (required)
@@ -23,7 +25,7 @@ Step 1 - Check tools, clone, and open ContentOS GUI (Consent Gate 1):
   - GitHub CLI (`gh`) is completely optional because both repos below are public - only help me sign in with `gh` if I ask.
 - Tell me clearly what is already installed and ask ONE plain Yes / No BEFORE installing anything, downloading any model, cloning repos, or starting the server:
   1) installing any missing Git, Node.js 24+, FFmpeg (`ffmpeg` + `ffprobe`), or Python 3.10+ (noting that Windows may show one standard permission popup),
-  2) cloning `https://github.com/bilbop1/proof-loop` and `https://github.com/bilbop1/contentos-gui` into my chosen projects folder,
+  2) cloning proof-loop and contentos-gui into my chosen projects folder. Read clone_url from https://api.github.com/repositories/1494395767 and https://api.github.com/repositories/1500227969 respectively. Check each name and confirm both are public GitHub HTTPS URLs before cloning,
   3) running setup inside `contentos-gui` as separate single-line commands:
      - `npm ci --ignore-scripts` (or `npm install --ignore-scripts` only if `package-lock.json` is absent)
      - `npm run setup`
@@ -87,3 +89,15 @@ Step 5 - Fun 2-minute creative interview (invite me to hit my mic and yap!):
 
 - **Start focused (`proof-loop` Stage 1 - First Win):** Knock out one real edit, voice take, or project milestone inside your top folder while learning **ContentOS GUI** (`/`, `/tut`, and `/edit`) without burning extra tokens.
 - **Switch projects whenever you want:** Your 2-3 starter threads and linked `watchFolders` stay ready in place on disk, and every draft or publish action stays 100% local unless you explicitly connect an account yourself.
+
+## Reporting an edit
+
+When a revision arrives, use the commands attached to that request on the computer running ContentOS GUI. The helper is not an installation step. It uses the server port configured in the checkout.
+
+```text
+node scripts/cut-status.mjs REQUEST_ID ITEM_ID SHA256 working "THREAD_OR_RUN_ID"
+node scripts/cut-status.mjs REQUEST_ID ITEM_ID SHA256 paused "Waiting for the source clip"
+node scripts/cut-status.mjs REQUEST_ID ITEM_ID SHA256 done
+```
+
+Run only the line that matches the current state. Use the exact request ID, item ID and file hash from the handoff. Supply a live worker ID for pickup. The page shows "Being fixed" only while it can verify activity. If work stops, explain why it paused. Mark it done when changes are finished. A new cut still needs review. An unanswered request gets one automatic reminder. Use "Ping again" for another follow-up.

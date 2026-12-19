@@ -179,7 +179,7 @@ export function store(root, cards = []) {
           input.packageHash ?? null,
         );
       if (video && video.hash === row.hash && ['approve','fix'].includes(row.action))
-        cuts.record(video,row.action === 'approve' ? 'approved':'working',row.note,'owner',row.at);
+        cuts.record(video,row.action === 'approve' ? 'approved':'paused',row.note,'owner',row.at);
       return row;
     });
   }

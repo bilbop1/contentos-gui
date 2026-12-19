@@ -512,7 +512,7 @@ test('any video on the desk opens in the studio, and saved fixes are still there
   assert.equal(cut.state,'cooking');
   assert.equal(cut.sha256,list.projects[0].hash);
   const sent = await c.post('projects/clip-one/markers/' + flagged.id + '/lead');
-  assert.equal(sent.note, 'Clip One at 0:02.00: Needs a new capture or VFX: We need a new capture of the menu (said: "We need a new capture of the menu at 0:02")');
+  assert.equal(sent.note, 'Clip One at 0:02.00: Needs a new capture or VFX: We need a new capture of the menu (said: "We need a new capture of the menu at 0:02.")');
   assert.equal(JSON.parse(fs.readFileSync(join(home, 'edit-studio', 'lead-notes.jsonl'), 'utf8').trim()).ask, flagged.intent);
   assert.equal(sent.ok, false);
   assert.equal(sent.deliveryError, 'not_configured');
@@ -848,7 +848,7 @@ test('fixes the channel pipeline already made show as pins beside his own', asyn
     ['ed-pin s-done', 'Fixed: Fade the audio out at the end'],
   ]);
   assert.match(p.all('.ed-pin')[0].getAttribute('title'), /^0:03\.00 · Cut 3 black frames\nFixed in pass 13$/);
-  assert.match(p.all('.ed-pin')[3].getAttribute('title'), /Fade the audio out at the end\nYou said: "Fade the audio out at the end"$/);
+  assert.match(p.all('.ed-pin')[3].getAttribute('title'), /Fade the audio out at the end\nYou said: "Fade the audio out at the end\."$/);
   p.q('[data-ed="next"]').click();
   assert.deepEqual([p.q('.ed-pin.on').getAttribute('aria-label'), p.text('[data-ed-now]')], ['Fixed: Cut 3 black frames', '0:03.00']);
   p.q('[data-ed="next"]').click();
@@ -1589,7 +1589,7 @@ test('an open editor follows a send-back without replacing the player or the not
   p.q('#ed-text').value = 'Keep this draft';
   const item = (await (await fetch(c.url+'/api/item-states')).json()).items[0];
   const post = state=>fetch(c.url+'/api/item-state',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({itemId:item.itemId,sha256:item.sha256,state,reason:'The opening is too quiet.'})});
+    body:JSON.stringify({itemId:item.itemId,sha256:item.sha256,state,activeWorker:'task-one',reason:'The opening is too quiet.'})});
   assert.equal((await post('rejected')).status,200);
   await p.wait(()=>p.text('[data-room-stamp]') === 'Sent back');
   assert.match(p.text('.episode.on'),/Sent back/);
@@ -1598,7 +1598,7 @@ test('an open editor follows a send-back without replacing the player or the not
   p.q('[data-room=publish]').click();
   assert.ok(p.q('[data-check]').disabled);
   assert.equal((await post('working')).status,200);
-  await p.wait(()=>p.text('[data-publish] .cut-stamp') === 'Being fixed');
+  await p.wait(()=>p.text('[data-publish] .cut-stamp') === 'Paused · could not confirm activity');
   assert.match(p.text('.cut-history'),/Old cut · Sent back/);
   assert.equal(p.q('[data-confirm]'),null);
   assert.equal(p.all('.rail-toggle').length,1);
@@ -1679,7 +1679,7 @@ test('voice take PCM survives restart, punches by sample, undoes and delivers ex
   assert.equal(fs.readFileSync(manifest.wav).readInt16LE(52),1500);
   await send('delete',{confirm:true},409);
   const box=await (await fetch(c.url+'/api/inbox?refresh=1')).json();
-  assert.equal(box.items.find(i=>i.id==='motors.scene').cut.state,'working');
+  assert.equal(box.items.find(i=>i.id==='motors.scene').cut.state,'awaiting_pickup');
   const blocked=await fetch(c.url+'/api/publish/check',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({platform:'youtube',channel:'motors',hash:d.hash,item:'motors.scene'})});
   assert.equal(blocked.status,409);
@@ -2639,4 +2639,34 @@ test('P0-3b shipped transport (beacon fetch fallback + sendBeacon finalization):
     assert.equal(viewD.savedCaptures[0].partial, false);
     assert.equal(viewD.savedCaptures[0].audioBytes, 804);
   }
+});
+
+test('edit keeps all 400 characters, waits for pickup and binds a pause to the exact note',async t=>{
+  const requests=[];
+  const c=await desk(t,{withDesk:true,receiver:async req=>{
+    requests.push(req);
+    return {...req,messageId:'test-message',deliveredAt:W0};
+  }});
+  const text='We need a new capture of the menu at 0:02 with '.padEnd(399,'x')+'.';
+  await c.post('yap',{...leadInput,text});
+  await settled(c,'delivered');
+  const read=async()=> (await (await fetch(c.url+'/api/item-states')).json()).items[0];
+  const row=await read();
+  assert.equal(row.reason,text);
+  assert.equal(row.state,'awaiting_pickup');
+  assert.match(requests[0].message,/cut-status\.mjs/);
+  const {clientRequestId,itemId,sha256}=row;
+  const post=(path,values,origin=c.url)=>fetch(c.url+'/api/'+path,{method:'POST',
+    headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({clientRequestId,itemId,sha256,...values})});
+  for (const path of ['cut-status','cut-ping'])
+    assert.equal((await post(path,{},'https://other.invalid')).status,403);
+  assert.equal((await post('cut-status',{state:'working',activeWorker:' '})).status,422);
+  assert.equal((await post('cut-status',{state:'paused'})).status,422);
+  assert.equal((await post('cut-status',{state:'paused',reason:'Need a new recording.'})).status,200);
+  assert.equal((await read()).reason,'Need a new recording.');
+  assert.equal((await post('cut-ping',{})).status,409);
+  assert.equal((await post('cut-status',{state:'ready'})).status,200);
+  assert.equal((await read()).state,'done');
+  assert.equal((await read()).blocked,true);
+  assert.equal(requests.length,1);
 });

@@ -6,6 +6,11 @@ const { tmpdir } = require('node:os');
 const { once } = require('node:events');
 const { pathToFileURL } = require('node:url');
 const { createDesk } = require('../server/index.mjs');
+
+// Node fetch does not supply the browser's same-origin POST header.
+function browserOptions(url, opts) {
+  return opts?.method === 'POST' ? { ...opts, headers: { ...opts.headers, Origin: url } } : opts;
+}
 const { loadConfig } = require('../server/config.mjs');
 const { centralInstant } = require('../studio/rules.mjs');
 
@@ -79,7 +84,7 @@ async function desk(t, adapter, options = {}) {
     }
     const res = await fetch(url + '/api/' + path, {
       method,
-      headers: { 'If-Match': String(rev), 'Content-Type': 'application/json' },
+      headers: { Origin: url, 'If-Match': String(rev), 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await res.json();
@@ -88,6 +93,35 @@ async function desk(t, adapter, options = {}) {
   }
   return { url, dir, get, send };
 }
+
+test('approval through Serve checks the browser origin and owner before saving', async (t) => {
+  const host = 'studio.example.' + 'ts.net';
+  const c = await desk(t, fixture(t).adapter, { serveHost: host, approvalOwner: 'creator' });
+  const item = (await c.get('inbox')).items.find(i => i.id === 'second.card');
+  const send = async (headers,path='/api/inbox/second.card/decide') => {
+    const req = require('node:http').request(c.url + path, {
+      method: 'POST', headers: { Host: host, 'Content-Type': 'application/json', 'If-Match': '0',
+        'X-Forwarded-Proto': 'https', 'X-Forwarded-For': [100, 65, 1, 2].join('.'), 'Tailscale-User-Login': 'creator', ...headers },
+    });
+    req.end(JSON.stringify({ action: 'approve', hash: item.hash, packageHash: item.package.signature }));
+    const [res] = await once(req, 'response');
+    res.resume();
+    return res.statusCode;
+  };
+  const Origin = 'https://' + host;
+  assert.equal(await send({}), 403);
+  assert.equal(await send({ Origin: 'https://evil.example' }), 403);
+  assert.equal(await send({ Origin, 'X-Forwarded-For': '192.0.2.10' }), 403);
+  assert.equal(await send({ Origin, 'Tailscale-User-Login': 'other' }), 403);
+  for (const path of ['/api/cut-status','/api/cut-ping']) {
+    assert.equal(await send({Origin:'https://evil.example'},path),403);
+    assert.equal(await send({Origin,'Tailscale-User-Login':'other'},path),403);
+    // Only the correct owner reaches note validation with this unrelated payload.
+    assert.equal(await send({Origin},path),422);
+  }
+  assert.equal(await send({ Origin }), 200);
+  assert.equal((await c.get('inbox')).items.find(i => i.id === item.id).decision.action, 'approve');
+});
 
 test('artifact index streams bytes by hash with ranges and never exposes file locations', async (t) => {
   const f = fixture(t);
@@ -205,7 +239,7 @@ test('studio landing has no form fields, delays each decision and U cancels with
     confirm: () => assert.fail('confirm() is not allowed'),
     fetch: (path, opts) => {
       calls.push([opts?.method ?? 'GET', String(path)]);
-      return nativeFetch(new URL(path, c.url), opts);
+      return nativeFetch(new URL(path, c.url), browserOptions(c.url, opts));
     },
   };
   const old = Object.fromEntries(Object.keys(globals).map((k) => [k, global[k]]));
@@ -269,9 +303,9 @@ test('studio landing has no form fields, delays each decision and U cancels with
   const saved = (await c.get('inbox')).items.find((i) => i.id === 'second.card').decision;
   assert.equal(saved.action, 'approve');
   const video = (await c.get('inbox')).items.find(i=>i.id==='first.scene');
-  await c.send('item-state',{itemId:video.id,sha256:video.hash,state:'working',reason:'Fix the opening sound.'},0);
-  await wait(()=>doc.querySelector('.sent-card[data-cut=working]'));
-  assert.match(doc.querySelector('.sent-card').textContent,/Being fixed.*Fix the opening sound\./s);
+  await c.send('item-state',{itemId:video.id,sha256:video.hash,state:'working',activeWorker:'task-1',reason:'Fix the opening sound.'},0);
+  await wait(()=>doc.querySelector('.sent-card[data-cut=paused]'));
+  assert.match(doc.querySelector('.sent-card').textContent,/Paused.*Fix the opening sound\./s);
   assert.ok(doc.querySelector('.sent-card').textContent.includes(issue));
   assert.ok(!calls.some(([, p]) => p.includes('/api/undo') || p.includes('/restore')));
   assert.equal(doc.querySelectorAll('input, textarea, select').length, 0);
@@ -322,7 +356,7 @@ for (const visibility of ['unlisted','private']) test('incomplete '+visibility+'
   assert.equal((await fetch(callback,{redirect:'manual'})).status,303);
   calls.length=0;
   if(visibility==='unlisted') await c.send('inbox/'+base.item+'/decide',{action:'hold',hash:sha256},0);
-  else await c.send('item-state',{itemId:base.item,sha256,state:'working',reason:'Change the opening.'},0);
+  else await c.send('item-state',{itemId:base.item,sha256,state:'working',activeWorker:'task-1',reason:'Change the opening.'},0);
   const item=await get();
   const grant=async()=> (await c.send('publish/check',request,0)).confirmToken;
   const consent={...request,confirmToken:await grant(),consent:true};
@@ -392,7 +426,7 @@ for (const visibility of ['unlisted','private']) test('incomplete '+visibility+'
   assert.equal(JSON.parse(upload.args.body).status.privacyStatus,visibility);
   const after=await get();
   assert.deepEqual([after.owner,after.package.ready,after.decision?.action,after.cut.state],
-    [false,false,item.decision?.action,visibility==='unlisted'?'cooking':'working']);
+    [false,false,item.decision?.action,visibility==='unlisted'?'cooking':'paused']);
   const db=new (require('node:sqlite').DatabaseSync)(join(c.dir,'connectors.sqlite'),{readOnly:true});
   try {
     const rows=db.prepare('SELECT details FROM draft_overrides JOIN publish_jobs ON job=id WHERE state=?').all('accepted');
@@ -445,7 +479,7 @@ test('the stage gives a still one verdict, its whole caption and the same primar
     window: win,
     document: win.document,
     confirm: () => assert.fail('confirm() is not allowed'),
-    fetch: (path, opts) => nativeFetch(new URL(path, c.url), opts),
+    fetch: (path, opts) => nativeFetch(new URL(path, c.url), browserOptions(c.url, opts)),
   };
   const old = Object.fromEntries(Object.keys(globals).map((k) => [k, global[k]]));
   Object.assign(global, globals);
@@ -625,7 +659,7 @@ test('cut history survives restart, replacement, and putting the exact old bytes
     await once(server,'listening');
     const url='http://127.0.0.1:'+server.address().port+'/api/';
     async function request(path,body,expected=200,extra={}) {
-      const res=await fetch(url+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','If-Match':'0',...extra},
+      const res=await fetch(url+path,{method:body?'POST':'GET',headers:{Origin:new URL(url).origin,'Content-Type':'application/json','If-Match':'0',...extra},
         body:body && JSON.stringify(body)});
       const data=await res.json();
       assert.equal(res.status,expected,JSON.stringify(data).slice(0,160));
@@ -674,7 +708,7 @@ test('cut history survives restart, replacement, and putting the exact old bytes
     assert.ok(fresh.cut.history.some(r=>r.state==='rejected' && r.sha256===item.hash));
     await req('item-state',work,409);
     await req('inbox/'+item.id+'/decide',{action:'fix',hash:fresh.hash,note:'Cut the pause'});
-    assert.equal((await get()).cut.state,'working');
+    assert.equal((await get()).cut.state,'paused');
     fs.writeFileSync(f.files.clip,bytes);
     assert.equal((await get()).cut.rejected,true);
     await req('publish/check',upload,409);
@@ -912,7 +946,7 @@ test('every required field gates approval, drafts, and counts for the exact cut'
   const win=new (require('jsdom').JSDOM)(await (await fetch(c.url)).text(),{url:c.url,pretendToBeVisual:true}).window;
   const original={window:global.window,document:global.document,fetch:global.fetch};
   const native=global.fetch;
-  Object.assign(global,{window:win,document:win.document,fetch:(p,o)=>native(new URL(p,c.url),o)});
+  Object.assign(global,{window:win,document:win.document,fetch:(p,o)=>native(new URL(p,c.url),browserOptions(c.url,o))});
   const wait=async ok=>{for(let j=0;j<500;j++){if(await ok())return;await new Promise(r=>setTimeout(r,40));}assert.fail(String(ok));};
   try {
     await import(require('node:url').pathToFileURL(join(__dirname,'../studio/main.mjs')).href+'?approved='+Math.random());
@@ -1253,7 +1287,7 @@ test('approved items automatically hide from main panel into collapsed Decided d
   const win = new JSDOM(html, { url: url() + '/', pretendToBeVisual: true }).window;
   const nativeFetch = global.fetch;
   const old = { window: global.window, document: global.document, fetch: global.fetch };
-  Object.assign(global, { window: win, document: win.document, fetch: (p, o) => nativeFetch(new URL(p, url()), o) });
+  Object.assign(global, { window: win, document: win.document, fetch: (p, o) => nativeFetch(new URL(p, url()), browserOptions(url(), o)) });
   const wait = async (ok, ms = 3000) => {
     for (let i = 0; i < ms / 10 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(ok());

@@ -202,7 +202,7 @@ async function desk(t, f, mock, options = {}) {
     const it = await item(id);
     const res = await fetch(url + '/api/inbox/kitchen.' + id + '/decide', {
       method: 'POST',
-      headers: { 'If-Match': String(it.rev), 'Content-Type': 'application/json' },
+      headers: { Origin: url, 'If-Match': String(it.rev), 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, hash:hash??it.hash, packageHash:it.package.signature, plan:it.plan, note: action === 'fix' ? 'Fix it' : undefined }),
     });
     assert.equal(res.status, expected);

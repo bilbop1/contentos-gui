@@ -161,12 +161,12 @@ export function voiceTakes({folder,writeJson,queue,project,outbox,onUpstream,now
         const detail={...d,kind:'voice-take',channels:1,format:'s16le',frames:length(d),wav,at:now()};
         await writeJson(manifest,detail);
         await writeJson(state,d);
-        const note=prepare({projectId:p.id,title:p.title,hash,kind:'voice-take',itemId:d.ticket,jobId:d.ticket,
+        const note=prepare({cutId:p.item,projectId:p.id,title:p.title,hash,kind:'voice-take',itemId:d.ticket,jobId:d.ticket,
           videoTime:'Full recording',at:detail.at,ask:'Swap in my voice',said:'Use the clean takes from this recording.',
           brief:'Route to the owning channel lead. Run voice_swap.py with the combined WAV and script, choose the clean lines, verify the new cut and return it for review. Do not publish.',
           voiceTake:{wav,manifest,hash,item:p.item}},route);
-        onUpstream?.(p,'Fixing now · Swapping your voice in');
         await outbox.stage([note]);
+        onUpstream?.(p,note);
         return {handoff:d.ticket,project:p.id};
       } else check(false,'Unknown recording action.',404);
       d.revision++;
