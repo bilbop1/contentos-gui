@@ -99,7 +99,8 @@ export const issueLine = line => line.replace(/\bboth[- ]orders? (review|compari
 export function checklist(i) {
   const lines = [...new Set([...(i.package?.issues ?? []), i.cut?.blocked && i.cut.reason,
     i.blocked, ...(i.package?.missing ?? [])].filter(Boolean))];
-  return lines.length ? '<ul class="package-list">'+lines.map(line=>'<li>'+h(issueLine(line))+'</li>').join('')+'</ul>' : '';
+  const summary = i.reviewSummary && i.cut?.state === 'cooking' ? '<p>'+h(i.reviewSummary)+'</p>' : '';
+  return summary + (lines.length ? '<ul class="package-list">'+lines.map(line=>'<li>'+h(issueLine(line))+'</li>').join('')+'</ul>' : '');
 }
 export const publishLink = i => i.kind === 'video'
   ? `<a class="btn" href="/edit?tab=publish#${h(encodeURIComponent(i.projectId || 'item-'+i.id))}">Open Publish</a>` : '';

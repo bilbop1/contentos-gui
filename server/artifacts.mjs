@@ -207,7 +207,10 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
     try {
       raw = config.watchFolders
         ? await watched(config.watchFolders, { skip: [config.dataDir] })
-        : await (await import(pathToFileURL(config.artifacts).href)).read();
+        : await (await import(pathToFileURL(config.artifacts).href)).read({
+            // Let adapters skip broken candidates without indexing discarded files.
+            verifyMedia: (file, expected) => fingerprint(file, new Map(), expected),
+          });
     } catch {
       return { available: false, verticals: [], items: [], agents: [], total: 0 };
     }

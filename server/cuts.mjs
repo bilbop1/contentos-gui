@@ -1,5 +1,6 @@
 import { requireValue } from './model.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { packageReady } from './video-proof.mjs';
 
 const labels = { queued:'Waiting to send', awaiting_pickup:'Sent — waiting for agent', paused:'Paused', done:'Changes finished · waiting for a new cut', ready:'Ready to watch', working:'Being fixed', rejected:'Sent back', approved:'Approved', posted:'Posted', archived:'Archived' };
 const held = state => ['working','rejected','queued','awaiting_pickup','paused','done'].includes(state);
@@ -106,7 +107,9 @@ export function cutLedger(db) {
     const aliases = aliasesOf(item).slice(1);
     const watched = isWatched(item);
     const prev = rowsFor(item).find((r) => r.sha256 === hash) ?? null;
-    requireValue(held(state) || state === 'archived' || !blocked(id, hash, aliases, watched),'This cut needs a new file before it can go back for review.',409);
+    requireValue(held(state) || state === 'archived' ||
+      (!blocked(id, hash, aliases, watched) && !blocked(id, master, aliases, watched)),
+      'This cut needs a new file before it can go back for review.',409);
     requireValue(!prev || prev.state !== 'posted' || state === 'posted' || held(state) || state === 'archived','This cut was already posted.',409);
     const text = typeof reason==='string' && reason.trim() ? reason : labels[state];
     const worker = state === 'working' ? activeWorker?.trim() || null : null;
@@ -119,6 +122,17 @@ export function cutLedger(db) {
     const isBlocked = blocked(item.id, item.hash, aliases, watched);
     const initialRows = rowsFor(item);
     const prev = initialRows.find((r) => r.sha256 === item.hash) ?? null;
+    const originalBlocked = blocked(item.id, item.master?.hash, aliases, watched);
+    // A playable replacement is not a ready event. Wait for the exact package
+    // before adding it to permanent history. Never clear an older hold.
+    if (!isBlocked && prev?.state !== 'archived' &&
+        (originalBlocked || (!prev && item.package && !packageReady(item)))) {
+      return { itemId:item.id, sha256:item.hash, master:item.master?.hash ?? null,
+        state:originalBlocked ? 'rejected' : 'cooking', blocked:originalBlocked,
+        rejected:originalBlocked, originalBlocked, label:originalBlocked ? labels.rejected : 'Still cooking',
+        reason:originalBlocked ? 'The upload original was sent back. Replace it first.' : 'Still cooking',
+        history:initialRows.map(r=>present(r,false)) };
+    }
     // Descriptive copy can lag behind a new file. Only an actual fix request,
     // upstream note or explicit state change may permanently block its bytes.
     if (!prev && !isBlocked) {
@@ -131,7 +145,7 @@ export function cutLedger(db) {
     const rejected = rows.some(r=>r.sha256 === item.hash && r.state === 'rejected');
     const state = current.state === 'archived' ? 'archived' : isBlocked && !held(current.state) ? 'rejected' : current.state;
     return { ...present({...current,state},true), itemId:item.id, sha256:item.hash, rejected,
-      blocked:isBlocked || blocked(item.id,item.master?.hash,aliases,watched),
+      blocked:isBlocked || originalBlocked,
       history:rows.map(r=>present(r,r.seq===current.seq)) };
   }
   function unarchive(item, updatedBy, at) {
@@ -145,7 +159,8 @@ export function cutLedger(db) {
   function decorate(item, at, decisionHash) {
     if (item.kind !== 'video' || !item.hash) return;
     const cut = item.cut = describe(item, at, decisionHash);
-    if (cut.blocked) item.blocked = held(cut.state) ? 'Waiting for a new cut.' : 'The upload original was sent back. Replace it first.';
+    if (cut.blocked) item.blocked = held(cut.state) && !cut.originalBlocked ? 'Waiting for a new cut.' : 'The upload original was sent back. Replace it first.';
+    if (cut.state === 'cooking') return;
     if (cut.state === 'ready') {
       if (cut.blocked) {
         item.status = {tone:'hold',label:'Check the original'};

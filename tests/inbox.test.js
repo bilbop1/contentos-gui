@@ -726,6 +726,9 @@ test('a rejected original cannot hide behind a new preview, and the block stays 
     const next={...item,hash:'c'.repeat(64)};
     cuts.decorate(next,2);
     assert.equal(next.cut.blocked,true);
+    assert.equal(next.cut.state,'rejected');
+    assert.throws(()=>cuts.record(next,'ready','Watch it','lead',2),{status:409});
+    assert.throws(()=>cuts.record(next,'approved','Save it','owner',2),{status:409});
     assert.match(next.blocked,/original/);
     assert.equal(cuts.blocked('second.film',item.hash),false);
     const fresh={...item,hash:next.hash,master:{hash:'e'.repeat(64)}};
@@ -733,6 +736,11 @@ test('a rejected original cannot hide behind a new preview, and the block stays 
     assert.equal(fresh.cut.blocked,false);
     assert.equal(fresh.cut.state,'ready');
     assert.equal(fresh.cut.history.at(-1).state,'rejected');
+    // A preview with a ready event must still lose that status if its original rolls back.
+    cuts.decorate(next,4);
+    assert.equal(next.cut.state,'rejected');
+    assert.equal(next.cut.master,master.hash);
+    assert.equal(next.cut.blocked,true);
   } finally {db.close();}
 });
 
@@ -769,7 +777,7 @@ test('every required field gates approval, drafts, and counts for the exact cut'
   const inline=join(dir,'inline.json');
   fs.writeFileSync(f.adapter,"import fs from 'node:fs';\nconst inline="+JSON.stringify(inline)+";\n"+
     fs.readFileSync(f.adapter,'utf8').replace("id: 'scene',",
-      "id: 'scene', musicLicense:'pass', package:fs.existsSync(inline)?JSON.parse(fs.readFileSync(inline)):undefined,"));
+      "id: 'scene', reviewSummary:'The new ending won eight of ten votes.', musicLicense:'pass', package:fs.existsSync(inline)?JSON.parse(fs.readFileSync(inline)):undefined,"));
   const pack={sha256:hash(bytes),title:'Night ferry',description:'A ferry on the river',tags:['river','night ferry'],
     thumbnail:'still.png',categoryId:'22',madeForKids:false,voiceStatus:'final',readyForOwner:true};
   const {contract,packagingHash}=require('../server/video-proof.mjs');
@@ -812,7 +820,33 @@ test('every required field gates approval, drafts, and counts for the exact cut'
   };
   const c=await desk(t,f.adapter,{prepare,publishing:{transport,apps:{youtube:app}}});
   const get=async()=> (await c.get('inbox?refresh=1')).items.find(i=>i.id==='first.scene');
-  const item=await get(), path='inbox/first.scene/decide';
+  const path='inbox/first.scene/decide';
+  // The same episode moves between files without an operator resetting its state.
+  const earlier=Buffer.concat([bytes,Buffer.from('earlier')]);
+  fs.writeFileSync(media,earlier);
+  const rejected=await get();
+  for (const state of ['rejected','paused'])
+    await c.send('item-state',{itemId:rejected.id,sha256:rejected.hash,state,reason:'Change the ending.'},0);
+  write({...pack,readyForOwner:false});
+  fs.writeFileSync(media,bytes);
+  const cooking=await get();
+  assert.equal(cooking.status.label,'Still cooking');
+  assert.equal(cooking.cut.history.some(r=>r.sha256===cooking.hash && r.state==='ready'),false);
+  assert.match(require('../studio/ui.mjs').checklist(cooking),/eight of ten votes/);
+  await c.send(path,{action:'approve',hash:cooking.hash},0,'POST',409);
+  await c.send('publish/check',{item:cooking.id,channel:'first',platform:'youtube',hash:cooking.hash},0,'POST',409);
+  write(pack);
+  const item=await get();
+  assert.equal(item.status.label,'Ready to review');
+  assert.equal(item.cut.state,'ready');
+  assert.equal(item.decision,null);
+  assert.ok(item.cut.history.some(r=>r.sha256===rejected.hash && r.state==='rejected'));
+  fs.writeFileSync(media,earlier);
+  const replay=await get();
+  assert.ok(replay.cut.blocked && replay.cut.rejected && !replay.owner);
+  await c.send(path,{action:'approve',hash:replay.hash},0,'POST',409);
+  fs.writeFileSync(media,bytes);
+  assert.equal((await get()).status.label,'Ready to review');
   const approve={action:'approve',hash:item.hash,packageHash:item.package.signature,key:'night-approval'};
   const params={item:item.id,channel:'first',platform:'youtube',hash:item.hash};
   assert.equal(item.owner,true,JSON.stringify(item.package.missing));

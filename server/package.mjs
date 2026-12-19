@@ -70,6 +70,12 @@ export async function packageFor(it,item,files,receiptRoot) {
   const file = await sidecar(dir,stem,'package.json');
   const proof = await sidecar(dir,stem,['BLIND','COUNCIL','VERDICT.json'].join('-'));
   const p = file ?? it.package ?? {};
+  // A trusted adapter can supply an independently stored cover for an inline
+  // package. Disk sidecars can only ever name children of the media folder.
+  const coverDir = !file && it.thumbnailDir && /^[a-f0-9]{64}$/.test(p.thumbnail?.sha256)
+    ? it.thumbnailDir : dir;
+  if (video && text(it.reviewSummary) && clean(it.reviewSummary))
+    item.reviewSummary = text(it.reviewSummary).slice(0,240);
   if (isDeprecated(file) || isDeprecated(it.package)) {
     item._deprecated = true;
     return;
@@ -101,7 +107,7 @@ export async function packageFor(it,item,files,receiptRoot) {
     need(p.voiceStatus === 'final' && !it.guideVoice,'Finish the voice track');
     const thumb = p.thumbnail === 'poster' && p.posterApproved === true && item.poster &&
       Number.isFinite(item.posterAt) && item.posterAt >= 0 && item.posterAt <= Math.max(0,item.seconds - 0.1)
-      ? {poster:true,at:item.posterAt} : await thumbnail(dir,p.thumbnail,files);
+      ? {poster:true,at:item.posterAt} : await thumbnail(coverDir,p.thumbnail,files);
     need(thumb,'Add a JPEG or PNG thumbnail up to 2 MB, or approve a frame');
     // Keep unfinished adapter copy available to the editor. Only package fields can clear the checks above.
     if (title) post.title = title;
@@ -187,15 +193,15 @@ export function applyPackage(item,decision) {
     item.blocked ||= pack.issues?.[0] || pack.missing[0];
     item.status = {tone:'hold',label:item.needsVoice?'Needs your voice':'Still cooking'};
     item.perimeter = false;
-    item.receipt = item.blocked;
+    item.receipt = item.reviewSummary || item.blocked;
     item.verdict = pack.issues?.[0] || pack.missing.join(' · ').slice(0,240);
-    if (cut) Object.assign(cut,{label:item.status.label,state:'cooking',blocked:true,reason:item.receipt});
+    if (cut) Object.assign(cut,{label:item.status.label,state:'cooking',blocked:true,reason:item.blocked});
     if (item.recommendation?.action !== 'fix') delete item.recommendation;
   } else if (!item.decision) {
     item.owner = true;
-    item.status = {tone:'pass',label:cut?'Ready to watch':'Ready to review'};
+    item.status = {tone:'pass',label:'Ready to review'};
     if (cut) Object.assign(cut,{state:'ready',label:item.status.label,reason:item.status.label});
-    item.receipt = cut ? 'Watch this cut. Ready to save a private draft?' : 'Ready for the Page?';
+    item.receipt = item.reviewSummary || (cut ? 'Watch this cut. Ready to save a private draft?' : 'Ready for the Page?');
     item.verdict = cut ? 'Approve to save a draft on connected accounts. It stays private.' : 'Check the caption and photo before you approve.';
     item.recommendation = {action:'approve',label:'Approve',why:item.verdict};
     item.ifSkipped = 'It stays here until you decide.';
