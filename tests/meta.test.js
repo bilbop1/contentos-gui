@@ -769,3 +769,48 @@ test('opted-in scheduling survives restart and credits a published photo exactly
     assert.equal(mock.posts('/comments').length,2);
   } finally { reopened.close(); }
 });
+
+test('a reserved slot reads as scheduled before its time and as published once that time has passed',async t=>{
+  let time=Date.now();
+  const mock=await mockGraph(t), f=fixture(t), c=await desk(t,f,mock,{now:()=>time});
+  await c.connect();
+  assert.equal((await c.meta('mode',{mode:'schedule',page:PAGE,enabled:true}))[1].unlocked,true);
+  const queue=async id=>{
+    const a=await c.decide(id);
+    for(let n=0;n<120;n++) {
+      const d=(await c.item(id)).drafts?.[0];
+      if (d?.state==='scheduled') return {...d,seq:a.rev};
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.fail('Missing slot');
+  };
+  const version=async()=>(await c.get('cut-version')).version;
+  const dropped=await queue('tip');
+  const cancelled=await fetch(c.url+'/api/drafts/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item:'kitchen.tip',seq:dropped.seq})});
+  assert.equal(cancelled.status,200);
+  const plain=await queue('note'), commented=await queue('later');
+  assert.equal(plain.comment ?? null,null);
+  assert.equal(commented.comment,'pending_due');
+  const future=await c.item('note');
+  assert.deepEqual([future.drafts[0].state,future.drafts[0].label],['scheduled','Scheduled on Facebook']);
+  const before=await version();
+
+  // One millisecond short of the slot is still a schedule.
+  time=plain.slot-1;
+  assert.equal((await c.item('note')).drafts[0].label,'Scheduled on Facebook');
+  time=Math.max(plain.slot,commented.slot,dropped.slot)+3*3600000;
+  const past=await c.item('note');
+  assert.deepEqual([past.drafts[0].state,past.drafts[0].label,past.drafts[0].slot],['posted','Published on Facebook',plain.slot]);
+  assert.notEqual(await version(),before,'open pages are told to refresh when a slot passes');
+  // A first comment that is still waiting means Facebook has not shown the post yet.
+  const waiting=await c.item('later');
+  assert.deepEqual([waiting.drafts[0].state,waiting.drafts[0].label],['scheduled','Scheduled on Facebook']);
+  // A cancelled slot never turns into a published post.
+  const gone=await c.item('tip');
+  assert.deepEqual([gone.drafts[0].state,gone.drafts[0].label],['cancelled','Schedule cancelled']);
+  mock.knobs.alreadyLive=true;
+  await c.checkComments();
+  await c.checkComments();
+  const done=await c.item('later');
+  assert.deepEqual([done.drafts[0].state,done.drafts[0].label,done.drafts[0].comment],['posted','Posted on Facebook with the first comment','posted']);
+});

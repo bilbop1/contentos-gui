@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { requireValue as check } from './model.mjs';
 
 const names = {youtube:'YouTube',facebook:'Facebook',tiktok:'TikTok',page:'Facebook'};
-export function drafts({dir,decisions,videos,meta}) {
+export function drafts({dir,decisions,videos,meta,now=Date.now}) {
   const db = new DatabaseSync(join(dir,'connectors.sqlite'));
   db.exec(`PRAGMA busy_timeout=2000;
     CREATE TABLE IF NOT EXISTS approval_drafts(seq INTEGER, platform TEXT, account TEXT, state TEXT, receipt TEXT, slot INTEGER,
@@ -12,6 +12,7 @@ export function drafts({dir,decisions,videos,meta}) {
     UPDATE approval_drafts SET state='check' WHERE state='saving';`);
   const rows = db.prepare('SELECT * FROM approval_drafts WHERE seq=?');
   const write = db.prepare('INSERT OR REPLACE INTO approval_drafts VALUES (?,?,?,?,?,?)');
+  const passed = db.prepare("SELECT count(*) AS n FROM approval_drafts WHERE state='scheduled' AND slot<=?");
   let version = 0;
   function save(seq,target,state,id=null,slot=null) {
     write.run(seq,target.platform,target.account,state,id,slot);
@@ -42,9 +43,14 @@ export function drafts({dir,decisions,videos,meta}) {
     if (!results.length) return [{state:'waiting',label:'Draft waiting · connect account',retry:true}];
     return results.map(({platform,state,receipt,slot,account,mode})=>{
       const comment=state==='scheduled' ? meta.commentStatus(account,receipt,slot) : undefined;
+      // Once the reserved time has passed the post is no longer waiting. A first comment that is
+      // still waiting means Facebook has not shown the post yet, so that one stays "scheduled".
+      const out=state==='scheduled' && Number.isFinite(slot) && slot<=now() && comment!=='pending_due' &&
+        meta.publishState?.(account,receipt,slot)==='published';
+      if (out) state='posted';
       let label = ({saving:'Saving draft…',failed:'Draft failed',check:'Check '+names[platform]+' before retrying',
         saved:'Draft saved on '+names[platform],thumbnail:'Draft saved · add the thumbnail in Studio',
-        locked:'Approved · choose drafts or scheduling in Accounts',scheduled:'Scheduled on Facebook',posted:'Published (Public) on '+names[platform],
+        locked:'Approved · choose drafts or scheduling in Accounts',scheduled:'Scheduled on Facebook',posted:out ? 'Published on Facebook' : 'Published (Public) on '+names[platform],
         credit:'Approved · add the photo credit before scheduling',cancelled:'Schedule cancelled'})[state];
       if (state==='saved' && platform==='youtube') label='Draft saved ('+(mode==='unlisted'?'Unlisted':'Private')+') on YouTube';
       if(comment==='failed' || comment==='uncertain') label='Check the first comment on Facebook';
@@ -69,9 +75,9 @@ export function drafts({dir,decisions,videos,meta}) {
       }
     } catch(e) { save(seq,target,e.uncertain?'check':'failed'); }
   }
-  function start(item,seq,retry=false) {
+  function start(item,seq,retry=false,only=null) {
     check(packageReady(item) && !item.blocked,'Review this version again.',409);
-    const targets = item.kind==='video' ? videos.targets(item) : meta.targets(item);
+    const targets = (item.kind==='video' ? videos.targets(item) : meta.targets(item)).filter(t=>!only || t.platform===only);
     version++;
     const old = rows.all(seq);
     const jobs = [];
@@ -88,6 +94,21 @@ export function drafts({dir,decisions,videos,meta}) {
     }).catch(()=>{ /* interrupted writes remain visibly unconfirmed */ });
   }
   let pending = Promise.resolve();
+  // Connecting an account is the owner's own action. Videos approved while that account was
+  // missing get their non-public draft now. Nothing here can post publicly, and a destination
+  // that already has a receipt for this approval is never sent twice.
+  async function connected(channel,platform) {
+    const started = [];
+    for (const item of (await decisions(true)).items) {
+      if (item.kind!=='video' || item.vertical!==channel || item.archived || item.blocked ||
+        item.decision?.action!=='approve' || !packageReady(item)) continue;
+      const seq = item.decision.seq;
+      if (rows.all(seq).some(r=>r.platform===platform)) continue;
+      try { start(item,seq,false,platform); } catch { continue; }
+      if (rows.all(seq).some(r=>r.platform===platform)) started.push(item.id);
+    }
+    return started;
+  }
   async function action(input,action) {
     const item = (await decisions(true)).items.find(i=>i.id===input.item);
     check(item?.decision?.action==='approve' && item.decision.seq===input.seq,'Check this approval again.',409);
@@ -102,5 +123,5 @@ export function drafts({dir,decisions,videos,meta}) {
     }
     return {ok:true};
   }
-  return {describe,start,action,version:()=>[version,videos.revision()],close:()=>pending.finally(()=>db.close())};
+  return {describe,start,action,connected,version:()=>[version,videos.revision(),passed.get(now()).n],close:()=>pending.finally(()=>db.close())};
 }

@@ -12,6 +12,10 @@ root = Path(__file__).resolve().parents[1]
 logs = root / "private" / "supervisor"
 logs.mkdir(parents=True, exist_ok=True)
 
+# Windows hands a child its parent's Idle or Below Normal priority unless the
+# launch names one. Name Normal so every restart runs at full speed, with no window.
+NODE_FLAGS = subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS
+
 
 def supervise(host):
     env = dict(os.environ)
@@ -31,7 +35,7 @@ def supervise(host):
                 with subprocess.Popen(
                     ["node.exe", "server/index.mjs"], cwd=root, env=env,
                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    creationflags=NODE_FLAGS,
                 ) as child:
                     record(f"Supervisor {os.getpid()} started Node {child.pid}")
                     result = f"Node exited with code {child.wait()}"

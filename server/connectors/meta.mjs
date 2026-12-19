@@ -600,6 +600,11 @@ export function metaConnector({
     return db.prepare('SELECT comment_state FROM meta_publish WHERE page=? AND scheduled=? AND coalesce(post_id,photo_id)=?')
       .get(page,slot,receipt)?.comment_state;
   }
+  // What Facebook accepted for one reserved slot. Used to stop calling a past slot "scheduled".
+  function publishState(page,receipt,slot) {
+    return db.prepare('SELECT state FROM meta_publish WHERE page=? AND scheduled=? AND coalesce(post_id,photo_id)=?')
+      .get(page,slot,receipt)?.state;
+  }
   async function dueComments() {
     const page=safe.read()?.page.id;
     if (!page) return;
@@ -648,5 +653,5 @@ export function metaConnector({
     for (const value of known) requireValue(value.length < 16 || !text.includes(value), 'Blocked an answer that held a credential.', 500);
     return out;
   }
-  return { handle, status, dueComments, commentStatus, revision:()=>commentRevision, session, plan, targets, afterApproval, cancel, close: () => db.close() };
+  return { handle, status, dueComments, commentStatus, publishState, revision:()=>commentRevision, session, plan, targets, afterApproval, cancel, close: () => db.close() };
 }

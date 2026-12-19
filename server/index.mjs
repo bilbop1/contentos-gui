@@ -212,7 +212,7 @@ export function createDesk(
   }
   const videos = publisher({ dir:root ?? config.dataDir, now, decisions, events:db.decisions, cuts:db.cuts,
     media:shelf.file, poster:shelf.poster, exported:edit.exported, appsFile:join(root ?? process.cwd(),'local','oauth-apps.json'), ...publishing });
-  const outbox = drafts({dir:root ?? config.dataDir,decisions,videos,meta});
+  const outbox = drafts({dir:root ?? config.dataDir,decisions,videos,meta,now});
   const server = createServer(async (req, res) => {
     const json = (data, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -274,6 +274,8 @@ export function createDesk(
         try {
           const code = url.searchParams.has('error') ? null : url.searchParams.get('code');
           const channel = await videos.callback(callback[1],expected,url.searchParams.get('state'),code);
+          // Approved videos that were waiting on this account get their private draft now.
+          outbox.connected(channel,callback[1]).catch(()=>{});
           res.writeHead(303,{ Location:'/?channel=' + encodeURIComponent(channel) + '#/channels' });
           return res.end();
         } catch(e) {
