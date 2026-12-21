@@ -148,7 +148,12 @@ test('artifact index streams bytes by hash with ranges and never exposes file lo
   assert.equal(still.status, 200);
   assert.equal(still.headers.get('content-type'), 'image/jpeg');
   fs.appendFileSync(f.files.clip, 'changed');
-  assert.equal((await fetch(c.url + clip.stream)).status, 409);
+  // Re-index before streaming, so changed bytes retire the old URL even
+  // if the client never opened the inbox again.
+  assert.equal((await fetch(c.url + clip.stream)).status, 404);
+  const refreshed = await c.get('artifacts');
+  assert.ok(!refreshed.items.some(i => i.hash === clip.hash));
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
 });
 
 test('inbox decisions are scoped, idempotent, revision-checked and never revive consent', async (t) => {
@@ -710,7 +715,8 @@ test('cut history survives restart, replacement, and putting the exact old bytes
     await req('inbox/'+item.id+'/decide',{action:'fix',hash:fresh.hash,note:'Cut the pause'});
     assert.equal((await get()).cut.state,'paused');
     fs.writeFileSync(f.files.clip,bytes);
-    assert.equal((await get()).cut.rejected,true);
+    assert.equal(await get(),undefined);
+    assert.ok((await req('inbox?archived=1')).items.some(i=>i.hash===item.hash && i.lifecycle==='superseded'));
     await req('publish/check',upload,409);
   } finally {await run.stop();}
 });
@@ -842,9 +848,9 @@ test('every required field gates approval, drafts, and counts for the exact cut'
   assert.equal(item.decision,null);
   assert.ok(item.cut.history.some(r=>r.sha256===rejected.hash && r.state==='rejected'));
   fs.writeFileSync(media,earlier);
-  const replay=await get();
-  assert.ok(replay.cut.blocked && replay.cut.rejected && !replay.owner);
-  await c.send(path,{action:'approve',hash:replay.hash},0,'POST',409);
+  assert.equal(await get(),undefined);
+  assert.ok((await c.get('inbox?archived=1')).items.some(i=>i.hash===rejected.hash && i.lifecycle==='superseded'));
+  await c.send(path,{action:'approve',hash:rejected.hash,packageHash:item.package.signature},0,'POST',404);
   fs.writeFileSync(media,bytes);
   assert.equal((await get()).status.label,'Ready to review');
   const approve={action:'approve',hash:item.hash,packageHash:item.package.signature,key:'night-approval'};
@@ -1138,15 +1144,17 @@ test('self-healing watchFolders collapses versions, filters deprecated/stale pac
     body: JSON.stringify({ archived: true }),
   });
   assert.equal(arch.status, 200);
-  box = await get('inbox');
-  assert.equal(box.items[0].archived, true);
+  assert.equal((await get('inbox')).items.length,0);
+  box = await get('inbox?archived=1');
+  assert.ok(box.items.some(i=>i.id===ep2.id && i.archived && i.hash===ep2.hash));
   assert.equal(box.items[0].owner, false);
   await stop();
   server = createDesk(home, { config: loadConfig(home, ''), artifactTtl: 0 });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  box = await get('inbox');
-  assert.equal(box.items[0].archived, true);
+  assert.equal((await get('inbox')).items.length,0);
+  box = await get('inbox?archived=1');
+  assert.ok(box.items.some(i=>i.id===ep2.id && i.archived && i.hash===ep2.hash));
   const unarch = await fetch(base() + '/api/inbox/' + encodeURIComponent(ep2.id) + '/archive', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1279,7 +1287,8 @@ test('P0-1 / P1-7 / P1-8: legacy path-hash rejections survive upgrade, same-stem
     body: JSON.stringify({ archived: true }),
   });
   assert.equal(archRes.status, 200);
-  box = await get('inbox?refresh=1');
+  assert.ok(!(await get('inbox?refresh=1')).items.some(i=>i.id===archItem.id));
+  box = await get('inbox?archived=1');
   assert.equal(box.items.find((i) => i.id === archItem.id).archived, true);
 
   // Drop a fresh replacement cut arch-v2.mp4 with different sha256 under the same item ID

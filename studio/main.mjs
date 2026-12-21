@@ -89,7 +89,9 @@ const needs = createNeeds({
 // ---------- data ----------
 async function load(quiet) {
   try {
-    const all = await api('inbox');
+    const all = await api(S.archivedOpen ? 'inbox?archived=1' : 'inbox');
+    S.archive = all.items.filter(i=>i.archived);
+    all.items = all.items.filter(i=>!i.archived);
     S.all = all;
     S.scope = scopeFrom(all);
     const data = scoped(all, S.scope);
@@ -100,7 +102,7 @@ async function load(quiet) {
     if (S.sessionTotal == null || openNow > S.sessionTotal) S.sessionTotal = openNow;
     if (!S.sel || !byId(S.sel)) S.sel = (items().find(open) ?? items()[0])?.id ?? null;
     // An empty calendar still shows the next seven days.
-    if (!quiet || before !== JSON.stringify(data)) render();
+    if (!quiet || S.archivedOpen || before !== JSON.stringify(data)) render();
     else renderAgents();
     stage.refresh();
   } catch (e) {
@@ -270,7 +272,7 @@ function miniCard(i) {
     <div class="meta">
       <h3 class="title">${h(i.title)}</h3>
       ${details}
-      ${i.archived ? `<p class="receipt">Hidden from your desk</p>${hideAction}` : i.blocked ? checklist(i) + publishLink(i) + clearHold(i) + hideAction : (drafts || `<p class="receipt">${st ? (st.saved ? (st.at ? 'Decided ' + ct(st.at) : 'Decided') : 'Saving in 5s · click Undo') : h(i.receipt ?? '')}</p>`) + doneActions}
+      ${i.archived ? `<p class="receipt">Hidden from your desk</p>${hideAction}` : i.blocked ? checklist(i) + (i.post?.rights?.tone === 'hold' ? '' : publishLink(i)) + clearHold(i) + hideAction : (drafts || `<p class="receipt">${st ? (st.saved ? (st.at ? 'Decided ' + ct(st.at) : 'Decided') : 'Saving in 5s · click Undo') : h(i.receipt ?? '')}</p>`) + doneActions}
     </div>
   </article>`;
 }
@@ -322,7 +324,16 @@ function zones() {
         ${laneGroups(id, title, list)}
       </details>`
       : '';
-  const archivedList = items().filter((i) => i.archived);
+  const hiddenCount = d.verticals.reduce((n,v)=>n+(v.archivedCount || 0),0);
+  const archive = hiddenCount ? `<details class="zone z-archived z-drawer" data-drawer="archived"${S.archivedOpen ? ' open' : ''}>
+    <summary class="zone-h">${icon('box')}<h2>Archived / Deprecated</h2><span class="zh-n num">${hiddenCount}</span>
+      <span class="zh-toggle">${S.archivedOpen ? 'Hide' : 'Show'}</span></summary>
+    ${S.archivedOpen ? (S.archive ?? []).filter(i=>!S.scope || i.vertical===S.scope).map(i=>
+      `<div class="archive-row"><div><b>${h(i.title)}</b><p>${h(lane(i.vertical)?.label)} · ${h(i.lifecycle)}
+      ${i.hash ? ' · '+h(i.hash.slice(0,12)) : ''}</p>
+      ${i.kind==='notice' && i.receipt ? `<p>${h(i.receipt)}</p>` : ''}</div>
+      ${i.restorable ? `<span data-id="${h(i.id)}">${archiveBtn(i,true)}</span>` : ''}</div>`).join('') : ''}
+    </details>` : '';
   const active = items().filter((i) => !i.archived);
   const held = active.filter(waiting);
   const voice = active.filter((i) => i.needsVoice && !waiting(i));
@@ -335,7 +346,7 @@ function zones() {
     quiet('held', 'Still cooking', 'Here’s what’s missing.', 'lock', rest.filter((i) => role(i) === 'held')) +
     quiet('agents', 'Being worked on', 'Nothing you need to do.', 'bolt', rest.filter((i) => role(i) === 'agent')) +
     drawer('done', 'decided', 'Decided', 'Approved, scheduled and decided items stay tucked away here.', 'check', done, S.doneOpen) +
-    drawer('archived', 'archived', 'Archived', 'Hidden cuts stay here until you restore them.', 'box', archivedList, S.archivedOpen)
+    archive
   );
 }
 function skeleton() {
@@ -354,7 +365,9 @@ function nowView() {
   const title = left
     ? `<b class="num">${left}</b> ${left === 1 ? 'call left' : 'calls left'}`
     : d.complete
-      ? items().some(waiting) ? 'Waiting for new cuts' : `<span class="clear-word">${icon('check')}All clear</span>`
+      ? items().some(waiting) ? 'Waiting for new cuts'
+        : items().some(i => i.post?.rights?.tone === 'hold') ? 'No decisions waiting'
+        : `<span class="clear-word">${icon('check')}All clear</span>`
       : "Some folders didn't load";
   const meter =
     total > 0
@@ -897,14 +910,15 @@ document.addEventListener('click', (e) => {
   if (arch) {
     e.stopPropagation();
     const card = arch.closest('[data-id]');
-    const i = card && byId(card.dataset.id);
+    const i = card && (arch.dataset.archive === 'restore'
+      ? S.archive?.find(x=>x.id===card.dataset.id && x.restorable) : byId(card.dataset.id));
     if (!i) return;
     arch.disabled = true;
     const hide = arch.dataset.archive === 'hide';
     return api('inbox/' + encodeURIComponent(i.id) + '/archive', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archived: hide }),
+      body: JSON.stringify({ archived: hide, hash:i.hash }),
     })
       .then(() => {
         toast(hide ? 'Hidden in Archived · ' + i.title : 'Restored · ' + i.title, 'info');
@@ -979,7 +993,11 @@ viewEl.addEventListener('toggle', (e) => {
   if (!details?.matches?.('[data-drawer]')) return;
   const openNow = !!details.open;
   if (details.dataset.drawer === 'decided') S.doneOpen = openNow;
-  else if (details.dataset.drawer === 'archived') S.archivedOpen = openNow;
+  else if (details.dataset.drawer === 'archived' && S.archivedOpen !== openNow) {
+    S.archivedOpen = openNow;
+    if (!openNow) S.archive = [];
+    load(true);
+  }
   const toggleLbl = details.querySelector('.zh-toggle');
   if (toggleLbl) toggleLbl.textContent = openNow ? 'Hide' : 'Show';
 }, true);

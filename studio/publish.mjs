@@ -236,7 +236,7 @@ export async function publishPanel(root, item, s) {
     const target = () => c.platforms.find(p=>p.platform===platform.value);
     const draft = q('[data-check]'), danger = q('[data-live]'), result = q('[data-result]');
     const anyway = q('[data-override]');
-    const incomplete = item.kind === 'video' && item.package?.signature && item.master !== null &&
+    const incomplete = item.kind === 'video' && !['hold','fail'].includes(item.post?.rights?.tone) && item.package?.signature && item.master !== null &&
       !item.cut?.rejected && !['posted','rejected'].includes(item.cut?.state) &&
       (item.package.ready === false || ['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state));
     let busy = false;

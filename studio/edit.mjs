@@ -938,9 +938,38 @@ function cutInfo() {
 async function syncCuts() {
   const data = await api('inbox');
   if (S.closed || !data?.verticals) return;
+  const before = S.view?.project;
+  const list = await api('edit/projects');
+  if (S.closed || before !== S.view?.project) return;
   S.inbox = data;
+  S.projects = list.projects.filter(p=>!S.scope || channelOf(data,p)===S.scope);
   renderPulse();
-  if (!S.view) return;
+  if (!before) {
+    const first = S.projects.find(p=>p.available);
+    if (first) await open(first.id,true);
+    return;
+  }
+  const current = S.projects.find(p=>p.id===before.id);
+  if (before.hash && current?.hash!==before.hash) {
+    const draft = $('#ed-text',mainEl)?.value;
+    pause();
+    if (current) await open(current.id,true);
+    else {
+      ++opening;
+      S.view = null;
+      render();
+      mainEl.insertAdjacentHTML('beforeend',picker());
+    }
+    if (draft) {
+      const note=document.createElement('textarea');
+      note.readOnly=true;
+      note.value=draft;
+      note.setAttribute('aria-label','Unsent notes from the previous cut');
+      mainEl.prepend(note);
+    }
+    toast('The cut changed. Check the current video before sending notes.','info');
+    return;
+  }
   $('.ed-pick',mainEl).innerHTML = episodeList(S);
   $('[data-cut-info]',mainEl).innerHTML = cutInfo();
   S.paintCut?.();

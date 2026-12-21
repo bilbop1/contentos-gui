@@ -1,6 +1,6 @@
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,8 +9,9 @@ import { randomUUID } from 'node:crypto';
 import { checksum } from './media.mjs';
 import { requireValue } from './model.mjs';
 import { watched } from './watch.mjs';
+import { episodeManifests } from './sources/shared-channel.mjs';
 import { packageFor } from './package.mjs';
-import { isDeprecated } from './passes.mjs';
+import { hasMarkerFile, hasStemMarker, isDeprecated } from './passes.mjs';
 
 // Read-only index of finished work on disk. The browser only ever sees opaque SHA-256 keys.
 // Operator adapters list files; paths never leave this module.
@@ -41,7 +42,26 @@ function status(s) {
   return { tone: tone(s.tone), label: text(s.label, 40) ?? '' };
 }
 
-export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {}) {
+// Only compare explicit version siblings of the same deliverable. A newer
+// render is a reason to stop, never permission to borrow the old package.
+function versionOf(file) {
+  const m = /^(.*?[._ -])v(\d+)([._ -].*)$/i.exec(basename(file));
+  return m && { family: (m[1]+m[3]).toLowerCase(), number: Number(m[2]) };
+}
+
+async function newerSibling(file) {
+  const current = versionOf(file);
+  if (!current) return false;
+  const names = await readdir(dirname(file), {withFileTypes:true}).catch(()=>null);
+  if (!names) return true;
+  return names.some(entry => {
+    if (!entry.isFile()) return false;
+    const other = versionOf(entry.name);
+    return other?.family === current.family && other.number > current.number;
+  });
+}
+
+export function artifacts(config, dir, { ttl = 30000, tools = config.tools, cuts } = {}) {
   const posters = join(dir, 'posters');
   const cacheFile = join(dir, 'artifacts.json');
   mkdirSync(posters, { recursive: true });
@@ -212,9 +232,10 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
             verifyMedia: (file, expected) => fingerprint(file, new Map(), expected),
           });
     } catch {
+      files = new Map();
       return { available: false, verticals: [], items: [], agents: [], total: 0 };
     }
-    const map = new Map();
+    const map = new Map(), archived = [], freshness = [];
     const verticals = (raw?.verticals ?? [])
       .filter((v) => v && slug.test(v.id) && text(v.label))
       .map((v, i) => ({
@@ -227,12 +248,69 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
       }));
     const known = new Set(verticals.map((v) => v.id));
     const items = [];
-    let total = 0;
-    for (const it of raw?.items ?? []) {
-      if (!it || isDeprecated(it) || !slug.test(it.id ?? '') || !known.has(it.vertical) || typeof it.file !== 'string')
+    const candidates = new Map(), shelved = new Set();
+    // Read the episode decision before indexing any stream. The shared list
+    // contains previews and masters, so its last hash is not a version number.
+    const retired = new Map();
+    for (const source of config.sources ?? []) {
+      if (source.kind !== 'shared-channel' || !known.has(source.id)) continue;
+      const manifests = await episodeManifests(source).catch(()=>null);
+      if (!manifests) {
+        freshness.push({id:source.id,reason:'The episode list could not be checked.'});
+        retired.set(source.id,'unavailable');
         continue;
+      }
+      for (const [key,episode] of manifests) {
+        if (isDeprecated(episode)) retired.set(source.id+'.'+key,
+          episode.shelved || episode.status==='shelved' || episode.lifecycle==='shelved' ? 'shelved' : 'deprecated');
+      }
+    }
+    const archive = (it, lifecycle, hash, receipt) => {
+      const id = it.vertical + '.' + it.id;
+      if (hash && archived.some(row=>row.id===id && row.hash===hash)) return;
+      archived.push({ id, vertical:it.vertical, title:text(it.title,120) ?? it.id,
+        archived:true, owner:false, lifecycle, hash:digest.test(hash) ? hash : undefined, receipt, kind:'notice' });
+    };
+    for (const it of raw?.items ?? []) {
+      if (!it || !slug.test(it.id ?? '') || !known.has(it.vertical) || typeof it.file !== 'string') continue;
+      const id = it.vertical + '.' + it.id;
+      if (retired.has(it.vertical)) continue;
+      if (retired.has(id)) {
+        archive(it,retired.get(id),it.expectedHash);
+        continue;
+      }
+      if (isDeprecated(it) || hasMarkerFile(dirname(it.file)) || hasStemMarker(dirname(it.file),basename(it.file,extname(it.file)))) {
+        const state = it.lifecycle ?? it.state ?? it.status?.label ?? it.status;
+        const lifecycle = it.shelved ? 'shelved' : it.superseded ? 'superseded' :
+          ['shelved','superseded','archived','rejected'].includes(state) ? state : 'deprecated';
+        if (lifecycle==='shelved') shelved.add(id);
+        archive(it, lifecycle, it.expectedHash, text(it.archiveReason,160));
+        continue;
+      }
+      const version = Number.isSafeInteger(it.version) ? it.version : versionOf(it.file)?.number ?? null;
+      const old = candidates.get(id);
+      if (old && old.version > version) {
+        archive(it,'superseded',it.expectedHash);
+        continue;
+      }
+      if (old) archive(old.it,'superseded',old.it.expectedHash);
+      candidates.set(id,{it,version});
+    }
+    for (const [id,{it,version}] of candidates) {
+      if (shelved.has(id)) continue;
+      const stale = reason => {
+        freshness.push({id,reason});
+        archive(it,'superseded',it.expectedHash,reason);
+      };
+      if (!it.watched && types[extname(it.file).toLowerCase()]?.startsWith('video/') && (await newerSibling(it.file) || (it.master?.file && await newerSibling(it.master.file)))) {
+        stale('A newer render needs verification.');
+        continue;
+      }
       const main = await fingerprint(it.file, map, it.expectedHash);
-      if (!main) continue;
+      if (!main) {
+        if (it.expectedHash) stale('The registered file is missing or changed.');
+        continue;
+      }
       // A review copy can have a separate upload original. Both are pinned by the
       // operator, and a missing or changed original must never fall back to the preview.
       let master;
@@ -243,10 +321,8 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
             main.frames && main.frames === m.frames && main.fps && main.fps === m.fps &&
             main.width * m.height === main.height * m.width) {
           master = media(m);
-          total++;
         }
       }
-      total++;
       const takes = [];
       const seenTakes = new Set();
       for (const t of Array.isArray(it.takes) ? it.takes : []) {
@@ -254,7 +330,6 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
         const m = t.file === it.file ? main : await fingerprint(t.file, map);
         if (!m || seenTakes.has(m.hash)) continue;
         seenTakes.add(m.hash);
-        if (m !== main) total++;
         takes.push(media(m, { label: text(t.label, 24) ?? '', posterAt: num(t.posterAt), markers: markers(t.markers) }));
       }
       const extra = async (file) => (typeof file === 'string' ? media(await fingerprint(file, map)) : undefined);
@@ -330,11 +405,32 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
       }
       await packageFor(it,item,map,join(dir,'verifier-receipts'));
       if (item._deprecated) {
+        archive(it,'deprecated',item.hash);
         items.pop();
-        total = Math.max(0, total - 1);
-        const stillUsed = items.some((x) => x.hash === main.hash || x.takes?.some((t) => t.hash === main.hash));
-        if (!stillUsed) map.delete(main.hash);
         continue;
+      }
+      if (item.kind === 'video' && cuts) {
+        if (it.master && !master && it.requirePair) {
+          stale('The registered master is missing or changed.');
+          items.pop();
+          continue;
+        }
+        const verified = (!item._mismatchedPackage || !!it.expectedHash) && (!it.master || !!master);
+        const {older,history} = cuts.registerCut(item,version,verified);
+        for (const row of history) archive({...it,title:it.historyTitle ?? it.title},'superseded',row.sha256);
+        if (older) {
+          freshness.push({id,reason:'An earlier cut was withheld. Check the latest registration.'});
+          items.pop();
+          continue;
+        }
+        const previous = new Set(history.flatMap(r=>[r.sha256,r.master]).filter(Boolean));
+        if (item.takes) {
+          item.takes = item.takes.filter(t=>t.hash===item.hash || !previous.has(t.hash));
+          if (!item.takes.some(t=>t.hash===item.hash)) item.takes.unshift(media(main));
+          item.hero = Math.max(0,item.takes.findIndex(t=>t.hash===item.hash));
+        }
+        if (previous.has(item.compare?.media.hash)) delete item.compare;
+        if (!item.compare && !(item.takes?.length>1)) item.modes=item.modes.filter(m=>m!=='compare');
       }
       if (item.post?.thumbnail?.poster) item.poster += '?at=' + item.posterAt.toFixed(3);
     }
@@ -342,17 +438,20 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
       .filter((a) => a && known.has(a.vertical) && text(a.line))
       .slice(0, 24)
       .map((a) => ({ vertical: a.vertical, who: text(a.who, 80), line: text(a.line, 200), at: num(a.at) }));
-    files = map;
+    // Failed and displaced candidates must not retain a direct stream URL.
+    const live = new Set(items.flatMap(i=>[i,i.master,i.post?.avatar,i.post?.thumbnail,i.compare?.media,...(i.takes??[])])
+      .filter(Boolean).map(m=>m.hash));
+    files = new Map([...map].filter(([hash])=>live.has(hash)));
     if (cache?.dirty) {
       delete cache.dirty;
       await saveCache().catch(() => {});
     }
-    return { available: true, verticals, items, agents, total };
+    return { available: true, verticals, items, agents, total:files.size, archived, freshness };
   }
 
   async function list(refresh = false) {
     if (syncWatchFolders()) refresh = true;
-    if (!refresh && index && Date.now() - builtAt < ttl) return index;
+    if (!refresh && !pending && index && Date.now() - builtAt < ttl) return index;
     if (!pending)
       pending = build()
         .then((result) => {
@@ -363,7 +462,7 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
         .finally(() => {
           pending = null;
         });
-    return !refresh && index && Date.now() - builtAt < ttl * 10 ? index : pending;
+    return pending;
   }
 
   function entry(hash) {
@@ -483,7 +582,7 @@ export function artifacts(config, dir, { ttl = 30000, tools = config.tools } = {
       if (start > end || start >= bytes) return res.writeHead(416, { 'Content-Range': 'bytes */' + bytes }).end();
       res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + bytes);
     }
-    res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+    res.setHeader('Cache-Control', kind === 'stream' ? 'private, no-store' : 'private, max-age=86400, immutable');
     res.writeHead(range ? 206 : 200, {
       'Content-Length': end - start + 1,
       'Content-Type': type,

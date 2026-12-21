@@ -100,8 +100,11 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     }
     return probes.get(key);
   }
-  async function projects() {
-    if (listed && now() - listedAt < 4000) return listed;
+  async function projects(refresh=false) {
+    const active = shelf ? await shelf.items(refresh) : [];
+    if (listed && now() - listedAt < 4000 && listed.every(p=>!p.hash ||
+        active.some(i=>i.id===p.item && i.hash===p.hash)) &&
+        active.every(i=>i.kind!=='video' || listed.some(p=>p.item===i.id))) return listed;
     let raw = [];
     if (config.editProjects) {
       try {
@@ -113,17 +116,27 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     const out = [];
     for (const p of Array.isArray(raw) ? raw : []) {
       if (!p || !slug.test(p.id ?? '') || typeof p.file !== 'string' || out.some((x) => x.id === p.id)) continue;
+      // A linked setup entry may name an older file. Resolve the active
+      // bytes first and drop stale script and marker links on replacement.
+      if (p.item && shelf && (existsSync(config.artifacts ?? '') || config.watchFolders?.length || shelf.registered?.(p.item)) && !active.some(i=>i.id===p.item)) continue;
       const media = await facts(p.file);
       out.push({ id: p.id, title: String(p.title ?? p.id).slice(0, 120), group: p.group ? String(p.group).slice(0, 80) : undefined, item: typeof p.item === 'string' ? p.item : undefined, file: p.file, scriptFile: typeof p.scriptFile === 'string' ? p.scriptFile : null, markerFile: typeof p.markerFile === 'string' ? p.markerFile : null, endcardSec: Number(p.endcardSec) || undefined, media });
     }
     // Every video on the desk can be opened here too. Its timeline is made the first time it is opened.
-    for (const it of shelf ? await shelf.items().catch(() => []) : []) {
+    for (const it of active) {
       const id = it.projectId && !out.some(x => x.id === it.projectId) ? it.projectId : 'item-' + it.id;
       if (it.kind !== 'video' || !slug.test(id)) continue;
       const existing = out.find(x=>x.item === it.id);
-      if (existing) { existing.hash = it.hash; existing.master = it.master; continue; }
-      if (out.some(x=>x.id === id)) continue;
       const found = await shelf.file(it.hash).catch(() => null);
+      if (existing) {
+        if (!found?.file) { out.splice(out.indexOf(existing),1); continue; }
+        if (existing.file !== found.file) Object.assign(existing,{file:found.file,media:await facts(found.file),
+          title:it.title,scriptFile:null,markerFile:null,endcardSec:undefined});
+        existing.hash = it.hash;
+        existing.master = it.master;
+        continue;
+      }
+      if (out.some(x=>x.id === id)) continue;
       if (!found?.file || out.some((x) => x.file === found.file)) continue;
       out.push({ id, title: String(it.title ?? it.id).slice(0, 120), group: it.lane ? String(it.lane).slice(0, 80) : undefined, item: it.id, hash:it.hash, master:it.master, file: found.file, media: await facts(found.file), desk: true });
     }
@@ -131,9 +144,9 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     listedAt = now();
     return out;
   }
-  async function project(id) {
+  async function project(id, refresh = false) {
     requireValue(slug.test(id ?? ''), 'No such video.', 404);
-    const all = await projects();
+    const all = await projects(refresh);
     // A desk card links by its own id. If that video is also one of the set-up ones, they are the same project.
     const p = all.find((x) => x.id === id) ?? all.find((x) => id.startsWith('item-') && x.item === id.slice(5));
     requireValue(p, 'No such video.', 404);
@@ -1323,7 +1336,7 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
         const transcriber = hasDesktop
           ? { ready: true, mode: 'desktop', reason: null, installHint: null }
           : await probeTranscriber(config);
-        return json({ projects: (await projects()).map(brief), capture: hasDesktop, transcriber });
+        return json({ projects: (await projects(true)).map(brief), capture: hasDesktop, transcriber });
       }
       if ((a === 'voice' && b === 'captures' && c && d === 'audio' && !e) || (a === 'projects' && b && c === 'captures' && d && e === 'audio' && !f)) {
         const capId = a === 'projects' ? d : c;
@@ -1338,16 +1351,16 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
         return file(req, res, absAudio, row.audioMime || 'audio/webm', dl);
       }
       if (a === 'projects' && b && !c) {
-        const p = await project(b);
+        const p = await project(b, true);
         return json(await view(p, await timeline(p)));
       }
       if (a === 'media' && b && !c) {
-        const p = await project(b);
+        const p = await project(b, true);
         requireValue(!url.searchParams.has('k') || url.searchParams.get('k') === p.media.sourceKey, 'This cut changed. Reopen the video.', 409);
         return file(req, res, p.file, mediaTypes[extname(p.file).toLowerCase()] ?? 'video/mp4');
       }
       if (a === 'media' && b && c === 'preview' && !d) {
-        const p = await project(b);
+        const p = await project(b, true);
         requireValue(!url.searchParams.has('k') || url.searchParams.get('k') === p.media.sourceKey, 'This cut changed. Reopen the video.', 409);
         const copy = await smooth(p);
         requireValue(copy.state === 'ready', 'No lighter copy of this one yet.', 404);

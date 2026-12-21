@@ -38,7 +38,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
   }
 
   async function status() {
-    const { verticals } = await decisions();
+    const { verticals } = await decisions(true);
     return client.safe({ channels:verticals.map(({id,label}) => ({
       id,label, platforms:platforms.map(platform => {
         const row = client.account(platform,id);
@@ -73,7 +73,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     return !item.blocked && packageReady(item) && !!decision && decision.packageHash === item.package.signature && !decision.revoked && decision.action === 'approve' && decision.hash === item.hash;
   }
   function incompleteDraft(item) {
-    return item?.kind === 'video' && item.master !== null && !item.cut?.rejected &&
+    return item?.kind === 'video' && !['hold','fail'].includes(item.post?.rights?.tone) && item.master !== null && !item.cut?.rejected &&
       !['posted','rejected'].includes(item.cut?.state) &&
       (item.package?.ready === false || ['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state));
   }

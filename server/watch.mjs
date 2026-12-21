@@ -8,7 +8,7 @@ import { hasMarkerFile, hasStemMarker, isDeprecated } from './passes.mjs';
 // leaves this module: the desk shows the folder's own name and the file's own name, nothing more.
 export const VIDEO = new Set(['.mp4', '.m4v', '.mov', '.webm']);
 const SKIP =
-  /^(?:\.|\$|node_modules$|system volume information$|deprecated$|archive$|archived$|old$|rejected$|superseded$|trash$|proxies$|proxy$|renders$|render$|cache$|temp$|tmp$|adobe premiere pro auto-save$|adobe premiere pro video previews$|adobe premiere pro audio previews$|peak files$|resolve project backups$|cacheclip$|optimizedmedia$)/i;
+  /^(?:\.|\$|node_modules$|system volume information$|shelved$|deprecated$|archive$|archived$|old$|rejected$|superseded$|trash$|proxies$|proxy$|renders$|render$|cache$|temp$|tmp$|adobe premiere pro auto-save$|adobe premiere pro video previews$|adobe premiere pro audio previews$|peak files$|resolve project backups$|cacheclip$|optimizedmedia$)/i;
 const VERSION_STEM = /^(.*?)(?:[\s._-]+)v(\d+)(?:[\s._-]+([a-z0-9][a-z0-9._-]*))?$/i;
 const PASS_DIR = /^pass[-_\s]?(\d+)$/i;
 
@@ -63,7 +63,7 @@ function parseVersion(rel, stem) {
 // Newest first. Looks a few folders deep, never follows links, and skips anything in `skip`
 // (the studio's own data folder, so an export is never listed as a new video), plus deprecated,
 // archived, rejected, proxy, and NLE cache folders or marker files.
-export async function videosIn(folder, { depth = 3, limit = 60, skip = [] } = {}) {
+export async function videosIn(folder, { depth = 3, limit = 60, skip = [], retired } = {}) {
   const avoid = skip.filter(Boolean).map((s) => resolve(s).toLowerCase());
   const inside = (p) => avoid.some((a) => p === a || p.startsWith(a + sep));
   const found = [];
@@ -82,8 +82,10 @@ export async function videosIn(folder, { depth = 3, limit = 60, skip = [] } = {}
         if (left > 0 && !SKIP.test(r.name) && !inside(full.toLowerCase())) await walk(full, left - 1);
       } else if (r.isFile() && VIDEO.has(extname(r.name).toLowerCase())) {
         const stem = basename(r.name, extname(r.name));
-        if (hasStemMarker(dir, stem)) continue;
-        if (await packageDeprecated(dir, stem)) continue;
+        if (hasStemMarker(dir,stem) || await packageDeprecated(dir,stem)) {
+          retired?.push({file:full,stem});
+          continue;
+        }
         const st = await stat(full).catch(() => null);
         if (st?.size) found.push({ file: full, name: r.name, bytes: st.size, mtimeMs: st.mtimeMs });
       }
@@ -112,7 +114,8 @@ export async function watched(folders, options = {}) {
     let id = 'folder-' + (slugify(label, 20) || 'videos');
     if (used.has(id)) id = id.slice(0, 24) + '-' + (n + 1);
     used.add(id);
-    const { files, total } = await videosIn(folder, options);
+    const retired = [];
+    const { files, total } = await videosIn(folder, { ...options, retired, limit: 5000 });
 
     // Group sibling version stems (-vN / _vN / Pass-N) under one stable base ID.
     // Unversioned files never collapse with each other (so clip.mov and clip.mp4 stay separate)
@@ -121,7 +124,13 @@ export async function watched(folders, options = {}) {
       (slugify(stem, 30) || 'video') +
       '-' +
       createHash('sha256').update(resolve(folder, rel)).digest('hex').slice(0, 8);
+    for (const {file,stem} of retired) items.push({
+      vertical:id,id:legacyId(relative(folder,file),stem),file,title:tidy(stem),deprecated:true,
+    });
     const groups = new Map();
+    // Once a numbered sibling is retired, don't let the older file win
+    // simply because the last delivery was removed from the candidate set.
+    const retiredVersions = retired.map(({file,stem})=>parseVersion(relative(folder,file),stem));
     for (const f of files) {
       const rel = relative(folder, f.file);
       const stem = basename(f.name, extname(f.name));
@@ -146,6 +155,8 @@ export async function watched(folders, options = {}) {
         return a.name.localeCompare(b.name);
       });
       const hero = members[0];
+      if (hero.version != null && retiredVersions.some(r=>r.version > hero.version &&
+          r.logicalDir.toLowerCase()===hero.logicalDir.toLowerCase() && r.base.toLowerCase()===hero.base.toLowerCase())) continue;
       const sameVersion = hero.version != null
         ? members.filter((m) => m.version === hero.version)
         : [hero];
@@ -153,6 +164,9 @@ export async function watched(folders, options = {}) {
     }
     collapsed.sort((a, b) => b.hero.mtimeMs - a.hero.mtimeMs);
 
+    // Limit episodes only after resolving versions. Touching many old files
+    // cannot evict a newer cut from its own group.
+    collapsed.splice(options.limit ?? 60);
     report.push({ name: label, found: true, videos: total, shown: collapsed.length });
     verticals.push({
       id,
@@ -185,7 +199,7 @@ export async function watched(folders, options = {}) {
       items.push({
         id: itemId,
         vertical: id,
-        watched: true,
+        watched: true, version: hero.version,
         ...(legacyIds.length ? { legacyIds } : {}),
         title: tidy(hero.base).slice(0, 120) || 'Video',
         subtitle: subtitleParts.length ? subtitleParts.join(' · ') : undefined,

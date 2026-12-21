@@ -40,12 +40,13 @@ export function createStage(ctx) {
     if (!i) return;
     if (!avail(i).includes(mode)) mode = home(i);
     const t = take ?? i.hero ?? 0;
-    const same = cur && cur.id === id && cur.mode === mode && cur.take === t;
+    const selected = media(i,t)?.hash;
+    const same = cur && cur.id === id && cur.mode === mode && cur.take === t && cur.hash === selected;
     if (same && !root.hidden) return;
-    const prev = cur && cur.id === id ? cur : null;
+    const prev = cur && cur.id === id && cur.hash === selected ? cur : null;
     teardown();
     cur = {
-      id,
+      id, hash:selected,
       mode,
       take: t,
       fixing: false,
@@ -731,6 +732,7 @@ export function createStage(ctx) {
     if (!cur || root.hidden) return;
     const i = item();
     if (!i) return close();
+    if (cur.hash !== media(i,cur.take)?.hash) return open(i.id,home(i));
     const railFoot = root.querySelector('.rail-foot');
     if (railFoot && !cur.fixing) railFoot.outerHTML = foot(i);
     const v = cur.mode === 'compare' ? null : root.querySelector('.r-verdict');

@@ -54,4 +54,12 @@ if (isMain(import.meta.url)) {
     status = { ...h, transcriber };
   }
   report(status, c);
+  try {
+    const r = await fetch('http://127.0.0.1:' + port + '/api/inbox?refresh=1', {redirect:'error',signal:AbortSignal.timeout(30000)});
+    const box = await r.json();
+    if (!r.ok || !box.complete || !Array.isArray(box.freshness)) throw Error();
+    for (const row of box.freshness) console.log('Withheld', row.id, row.reason);
+    console.log('Cut freshness checks flagged', box.freshness.length);
+    if (box.freshness.length) process.exitCode = 1;
+  } catch { console.log('Cut freshness could not be checked.'); }
 }

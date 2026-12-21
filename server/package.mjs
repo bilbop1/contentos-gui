@@ -88,6 +88,8 @@ export async function packageFor(it,item,files,receiptRoot) {
     ? proof.blockingIssues.map(text).filter(Boolean) : [];
   const fingerprint = p.sha256 ?? p.mediaSha256;
   const matches = fingerprint === media.hash && (p.mediaSha256 == null || p.mediaSha256 === media.hash);
+  if (video && fingerprint && !matches)
+    Object.defineProperty(item,'_mismatchedPackage',{value:true});
   need(!p.invalid && matches,'Match the package to this file');
   const pendingVoice=video && /^(?:guide(?:[_ -]voice)?(?:[_ -]pending[_ -]swap)?|pending[_ -]voice|needs[_ -]voice)$/i.test(text(p.voiceStatus));
   need(p.readyForOwner === true || (pendingVoice && p.pictureLocked===true),'Confirm the final version');
@@ -191,7 +193,8 @@ export function applyPackage(item,decision) {
   if (!ready) {
     item.owner = false;
     item.blocked ||= pack.issues?.[0] || pack.missing[0];
-    item.status = {tone:'hold',label:item.needsVoice?'Needs your voice':'Still cooking'};
+    item.status = {tone:'hold',label:item.post?.rights?.tone==='hold' ? 'Rights hold' :
+      item.needsVoice?'Needs your voice':'Still cooking'};
     item.perimeter = false;
     item.receipt = item.reviewSummary || item.blocked;
     item.verdict = pack.issues?.[0] || pack.missing.join(' · ').slice(0,240);

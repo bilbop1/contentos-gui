@@ -8,12 +8,13 @@ import { join } from 'node:path';
 // Pass-N/<subdir>-A-Clean, Pass-N/<subdir>-B-Alt) and excludes rejected, deprecated,
 // unverified, and superseded passes so stale cuts never pollute takes, artifacts, or Compare.
 
-const DEPRECATED_STATUS = /^(deprecated|rejected|superseded|archived)$/i;
-export const MARKER_FILES = ['.deprecated', 'DEPRECATED', '.rejected', 'REJECTED'];
+const DEPRECATED_STATUS = /^(deprecated|rejected|superseded|archived|shelved)$/i;
+export const MARKER_FILES = ['.deprecated', 'DEPRECATED', '.rejected', 'REJECTED', '.shelved', '.superseded', '.archived'];
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function isDeprecated(entry) {
   if (!entry || typeof entry !== 'object') return false;
+  if (entry.shelved === true || entry.archived === true || DEPRECATED_STATUS.test(entry.lifecycle ?? entry.state ?? '')) return true;
   if (entry.deprecated === true || entry.rejected === true || entry.superseded === true) return true;
   if (typeof entry.status === 'string' && DEPRECATED_STATUS.test(entry.status.trim())) return true;
   if (
@@ -63,7 +64,7 @@ export function hasMarkerFile(dir) {
 }
 
 export function hasStemMarker(dir, stem) {
-  return ['.deprecated', '.rejected', '.DEPRECATED', '.REJECTED'].some((ext) => isFile(join(dir, stem + ext)));
+  return MARKER_FILES.filter(name => name.startsWith('.')).flatMap(name => [name, name.toUpperCase()]).some((ext) => isFile(join(dir, stem + ext)));
 }
 
 async function readJson(file) {

@@ -30,6 +30,31 @@ export function cutLedger(db) {
     CREATE INDEX IF NOT EXISTS cut_sha ON cut_events(sha256,seq);`);
   if (!db.prepare('PRAGMA table_info(cut_events)').all().some(c=>c.name==='clientRequestId'))
     db.exec('ALTER TABLE cut_events ADD COLUMN clientRequestId TEXT');
+  // Registration is separate from review. Even an unfinished package can
+  // replace a cut. Later feedback on an old hash must never move it to the front.
+  db.exec(`CREATE TABLE IF NOT EXISTS cut_versions(
+    seq INTEGER PRIMARY KEY, itemId TEXT NOT NULL, sha256 TEXT NOT NULL,
+    master TEXT, version INTEGER, UNIQUE(itemId,sha256));
+    CREATE INDEX IF NOT EXISTS cut_order ON cut_versions(itemId,seq);
+    INSERT OR IGNORE INTO cut_versions(itemId,sha256,master)
+      SELECT itemId,sha256,master FROM cut_events
+      WHERE itemId NOT IN (SELECT itemId FROM cut_versions)
+      GROUP BY itemId,sha256 ORDER BY min(seq);`);
+  const versions = db.prepare('SELECT * FROM cut_versions WHERE itemId=? ORDER BY seq DESC');
+  const register = db.prepare('INSERT INTO cut_versions(itemId,sha256,master,version) VALUES(?,?,?,?)');
+  function registerCut(item, version = null, verified = true) {
+    const rows = versions.all(item.id);
+    const latest = rows[0];
+    const prior = rows.find(r => r.sha256 === item.hash);
+    const older = (prior && prior !== latest) ||
+      (version != null && latest?.version != null && version < latest.version);
+    if (latest && !prior && !verified) return {older:true,history:rows.slice(1)};
+    if (!older && !prior) register.run(item.id,item.hash,item.master?.hash ?? null,version);
+    if (verified && !older && prior && version != null && version !== prior.version)
+      db.prepare('UPDATE cut_versions SET version=? WHERE seq=?').run(version,prior.seq);
+    const earlier = older ? rows.slice(1) : rows.filter(r=>r !== prior);
+    return { older: !!older, history: earlier.filter(r=>r.sha256!==item.master?.hash) };
+  }
   let database, notes = new Map(), generation = 0, workers = new Map();
   const observe = (list) => {
     notes = new Map(list.map(r=>[r.clientRequestId,r]));
@@ -61,6 +86,7 @@ export function cutLedger(db) {
       const status = workers.get(r.activeWorker) ?? workerStatus(database,r.activeWorker);
       if (!['running','starting','preparing'].includes(status) || !latest) {
         r.state='paused';
+        if (latest && status !== 'unknown') r.inactiveWorker=true;
         if (r.reason===labels.working) r.reason='Work was requested.';
         r.label=!latest && r.activeWorker ? 'Earlier work' : status==='missing' ? 'Paused · no worker active'
           : status==='unknown' ? 'Paused · could not confirm activity' : 'Paused · worker stopped';
@@ -107,10 +133,14 @@ export function cutLedger(db) {
     const aliases = aliasesOf(item).slice(1);
     const watched = isWatched(item);
     const prev = rowsFor(item).find((r) => r.sha256 === hash) ?? null;
+    const known = versions.all(id);
+    requireValue(held(state) || state === 'archived' || !known.slice(1).some(r=>r.sha256===hash),
+      'This cut has been superseded.',409);
     requireValue(held(state) || state === 'archived' ||
       (!blocked(id, hash, aliases, watched) && !blocked(id, master, aliases, watched)),
       'This cut needs a new file before it can go back for review.',409);
     requireValue(!prev || prev.state !== 'posted' || state === 'posted' || held(state) || state === 'archived','This cut was already posted.',409);
+    if (!known.length || ['ready','approved','posted'].includes(state)) registerCut(item);
     const text = typeof reason==='string' && reason.trim() ? reason : labels[state];
     const worker = state === 'working' ? activeWorker?.trim() || null : null;
     if (prev?.itemId === id && prev.state === state && prev.reason === text && prev.activeWorker === worker && prev.master === master && prev.clientRequestId === clientRequestId) return prev;
@@ -159,6 +189,9 @@ export function cutLedger(db) {
   function decorate(item, at, decisionHash) {
     if (item.kind !== 'video' || !item.hash) return;
     const cut = item.cut = describe(item, at, decisionHash);
+    for (const row of cut.history) {
+      if (row.sha256 !== item.hash && row.sha256 !== item.master?.hash) row.lifecycle='superseded';
+    }
     if (cut.blocked) item.blocked = held(cut.state) && !cut.originalBlocked ? 'Waiting for a new cut.' : 'The upload original was sent back. Replace it first.';
     if (cut.state === 'cooking') return;
     if (cut.state === 'ready') {
@@ -188,5 +221,5 @@ export function cutLedger(db) {
     delete item.recommendation;
     delete item.ifSkipped;
   }
-  return { record, unarchive, decorate, blocked, observe, refresh, configure:path=>{database=path;}, revision:()=>revision.get().n+':'+generation };
+  return { registerCut, registered:id=>!!versions.get(id), record, unarchive, decorate, blocked, observe, refresh, configure:path=>{database=path;}, revision:()=>revision.get().n+':'+generation };
 }

@@ -116,7 +116,7 @@ export function createDesk(
   const db = store(root ?? config.dataDir, config.cards);
   // Read-only list of what waits on the owner outside this app. Off unless the overlay names it.
   const needs = blockers(config);
-  const shelf = artifacts(config, root ?? config.dataDir, artifactTtl != null ? { ttl: artifactTtl } : undefined);
+  const shelf = artifacts(config, root ?? config.dataDir, { ttl: artifactTtl ?? undefined, cuts: db.cuts });
   async function shared(s) {
     return Promise.all(
       config.sources
@@ -126,9 +126,9 @@ export function createDesk(
   }
   db.cuts.configure(config.leadDelivery?.database);
   const cutVersion = index => createHash('sha256').update(JSON.stringify([
-    db.cuts.revision(),[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
+    db.cuts.revision(),index.archived,index.freshness,[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
   ])).digest('hex');
-  async function decisions(refresh = false) {
+  async function decisions(refresh = false, includeArchived = false) {
     const row = db.read(),
       s = JSON.parse(row.body);
     const index = await shelf.list(refresh);
@@ -139,7 +139,7 @@ export function createDesk(
       rev: row.rev,
       ...inbox({
         cuts: db.cuts,
-        archived: db.archived(),
+        archived: db.archived(), includeArchived,
         index:{...index,verticals:[...index.verticals,...local,...partner.verticals],items:[...index.items,...partner.items]},
         timeZone:config.operator.timeZone,
         state: s,
@@ -152,6 +152,7 @@ export function createDesk(
       cutVersion: cutVersion(index),
     };
     for (const item of result.items) {
+      if (item.archived) continue;
       meta.plan(item);
       item.drafts = outbox.describe(item);
     }
@@ -187,8 +188,9 @@ export function createDesk(
       if (p.item && p.hash) db.cuts.record({id:p.item, hash:p.hash, master:p.master},'queued',note.said || note.ask,'owner',now(),null,note.clientRequestId);
     },
     shelf: {
+      registered: db.cuts.registered,
       items: async (refresh=false) => {
-        const index = await shelf.list(refresh);
+        const index = await decisions(refresh);
         const lanes = new Map(index.verticals.map((v) => [v.id, v.label]));
         return index.items.map((i) => ({ id: i.id, projectId: i.projectId, kind: i.kind, hash: i.hash, master:i.master, title: i.title, lane: lanes.get(i.vertical) }));
       },
@@ -325,11 +327,13 @@ export function createDesk(
         requireValue(typeof input.reason === 'string' && input.reason.trim() && input.reason.length <= 20000 &&
           clean(input.reason) && (input.activeWorker == null || (typeof input.activeWorker === 'string' &&
           input.activeWorker.length <= 1024 && clean(input.activeWorker))),'Give a short, plain reason.');
-        const item = (await decisions(true)).items.find(i=>i.cut && (i.id === input.itemId || i.projectId === input.itemId));
+        const item = (await decisions(true,true)).items.find(i=>i.cut && (!i.archived || i.cut.inactiveWorker) &&
+          (i.id === input.itemId || i.projectId === input.itemId));
         requireValue(item && item.hash === input.sha256.toLowerCase(),'That cut changed. Check the latest file.',409);
+        requireValue(!item.archived || input.state==='working','Resume work on the current cut first.',409);
         requireValue(input.state!=='working' || input.activeWorker?.trim(),'Give the thread or task ID.');
         db.cuts.record(item,input.state,input.reason,input.updatedBy ?? 'lead',now(),input.activeWorker);
-        return json((await decisions()).items.find(i=>i.id===item.id).cut);
+        return json((await decisions(false,true)).items.find(i=>i.id===item.id && i.hash===item.hash).cut);
       }
       if (name==='api/channels' || name==='api/drafts/retry' || name==='api/drafts/cancel') {
         requireValue(!viaServe && method==='POST' && req.headers['content-type']?.split(';')[0]==='application/json','Use this computer.',403);
@@ -420,15 +424,15 @@ export function createDesk(
       if (method === 'GET' || method === 'HEAD') {
         if (name === 'api/setup/status') return json({ ...await brain.status(), transcriber: await probeTranscriber(config), portable: !!config.watchFolders, folders: config.watchFolders?.length ?? 0 });
         if (name === 'api/config') return json(display(config));
-        if (name === 'api/inbox') return json(await decisions(url.searchParams.get('refresh') === '1'));
+        if (name === 'api/inbox') return json(await decisions(true, url.searchParams.get('archived') === '1'));
         if (name === 'api/blockers') return json(await needs.list());
         if (kind === 'blockers' && id === 'packets' && path.length === 3) return json(await needs.packet(action));
         if (name === 'api/artifacts') {
-          const index = await shelf.list();
+          const index = await decisions(true);
           return json({
-            available: index.available,
-            total: index.total,
-            items: index.items.flatMap((i) =>
+            available: index.complete,
+            total: index.items.reduce((n,i)=>n+(i.hash ? 1 : 0)+(i.master ? 1 : 0)+(i.takes?.filter(t=>t.hash!==i.hash).length ?? 0),0),
+            items: index.items.filter(i=>i.hash).flatMap((i) =>
               [i, ...(i.takes ?? []).filter((t) => t.hash !== i.hash)].map((m) => ({
                 item: i.id,
                 vertical: i.vertical,
@@ -445,8 +449,15 @@ export function createDesk(
             ),
           });
         }
-        if (kind === 'artifacts' && path.length === 3 && ['poster','poster-alt', 'stream'].includes(action))
+        if (kind === 'artifacts' && path.length === 3 && ['poster','poster-alt', 'stream'].includes(action)) {
+          // A bookmarked stream can be the first request after a replacement.
+          if (action === 'stream') {
+            const current = await decisions(true);
+            requireValue(current.items.some(i => [i,i.master,i.compare?.media,i.post?.thumbnail,i.post?.avatar,...(i.takes ?? [])]
+              .some(m => m?.hash === id)), 'No such artifact.', 404);
+          }
           return await shelf.send(req, res, id, action);
+        }
         if (name === 'api/portfolio') return json(await readPortfolio());
         const row = db.read(),
           s = JSON.parse(row.body);
@@ -522,7 +533,8 @@ export function createDesk(
         if (method === 'POST' && action === 'archive') {
           requireValue(!viaServe && req.headers['content-type']?.split(';')[0] === 'application/json', 'Use this computer.', 403);
           const input = await body(req);
-          const item = (await decisions()).items.find((i) => i.id === id);
+          const item = (await decisions(true,true)).items.find(i => i.id === id && (!i.archived || i.restorable));
+          requireValue(!input?.hash || input.hash === item?.hash, 'This cut changed. Reload the desk.',409);
           requireValue(item, 'No such item.', 404);
           const video = item.cut ? item : undefined;
           const out = db.archive(id, input?.archived !== false, now(), video, item.hash ?? null);
@@ -533,7 +545,7 @@ export function createDesk(
         if (input?.action === 'approve')
           requireValue(canApprove(req, port, hosts, approvalOwner),
             'Open ContentOS GUI locally or through your own signed-in Tailscale device to approve.', 403);
-        const item = (await decisions(action==='approve' || input?.action==='approve')).items.find((i) => i.id === id);
+        const item = (await decisions(true)).items.find((i) => i.id === id);
         requireValue(item, 'No such item.', 404);
         if (action==='approve') requireValue(!item.blocked && packageReady(item),'Finish the package before approval.',409);
         requireValue(expected !== undefined, 'Provide the last seen decision.', 428);

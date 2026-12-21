@@ -5930,3 +5930,6 @@ html:not(.reminders-on) [data-reminder-preview] { display: none; }
 }
 .review-reminder p { margin: 0 0 4px; width: 100%; white-space: pre-line; overflow-wrap: anywhere; }
 .review-reminder button { min-height: 42px; }
+
+.archive-row { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem; border-bottom:1px solid currentColor; }
+.archive-row p { font-size:.85rem; opacity:.8; margin:.3rem 0 0; }

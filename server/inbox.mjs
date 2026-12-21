@@ -34,7 +34,7 @@ function poster(s, m) {
   return m.strip ? '/api/thumb/' + m.id + '/0' : null;
 }
 
-export function inbox({ index, state, events, cuts, archived = null, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
+export function inbox({ index, state, events, cuts, archived = null, includeArchived = false, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
   const {day,label,ct} = calendarFormat(timeZone);
   const decided = decisionsFor(events);
   const verticals = new Map(index.verticals.map((v) => [v.id, { ...v, owner: 0, total: 0 }]));
@@ -51,6 +51,7 @@ export function inbox({ index, state, events, cuts, archived = null, now = Date.
     return verticals.get(id);
   };
   const items = [];
+  const hidden = [...(index.archived ?? [])];
   function isArchivedEntry(item, archived) {
     if (item.cut?.state === 'archived') return true;
     if (!archived) return false;
@@ -91,9 +92,11 @@ export function inbox({ index, state, events, cuts, archived = null, now = Date.
     ].sort((a, b) => a.seconds - b.seconds);
     cuts?.decorate(item, now, live?.hash);
     applyPackage(item,live);
-    if (isArchivedEntry(item, archived)) {
-      item.archived = true;
-      item.owner = false;
+    if (item.cut) item.readyForOwner = !!item.owner && !item.blocked && item.package?.ready === true;
+    if (item.cut?.inactiveWorker || isArchivedEntry(item, archived)) {
+      hidden.push({ ...item, archived:true, owner:false, readyForOwner:false, restorable:!item.cut?.inactiveWorker,
+        lifecycle:item.cut?.inactiveWorker ? 'worker stopped' : 'archived' });
+      return;
     }
     const v = lane(item.vertical);
     v.total++;
@@ -233,15 +236,22 @@ export function inbox({ index, state, events, cuts, archived = null, now = Date.
     agents.push({ vertical: r.brand, who: 'Blind test', line: 'A blind ' + r.element + ' test is still open' });
   }
 
+  for (const row of hidden) {
+    const v = lane(row.vertical);
+    v.archivedCount = (v.archivedCount ?? 0) + 1;
+    if (includeArchived) items.push(row);
+  }
   const order = [...verticals.values()].sort((a, b) => a.priority - b.priority);
   const rank = new Map(order.map((v, i) => [v.id, i]));
   items.sort((a, b) => rank.get(a.vertical) - rank.get(b.vertical));
   return {
     asOf: now, timeZone,
-    verticals: order.filter((v) => v.total || v.local),
+    verticals: order.filter((v) => v.total || v.local || v.archivedCount),
     items,
     agents,
     owner: items.filter((i) => i.owner && !i.decision && !i.archived).length,
+    archivedCount:hidden.length,
+    freshness:index.freshness ?? [],
     complete: index.available,
     week: {
       dated: dated.length,
