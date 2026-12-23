@@ -234,14 +234,57 @@ function comparison(i) {
     details.filter(([,value])=>value).map(([name,value])=>'<dt>'+h(name)+'</dt><dd>'+h(value)+'</dd>').join('') + '</dl></details>';
 }
 
+const healthDate = date => new Date(date).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+const healthTime = value => new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',
+  minute:'2-digit',timeZone:'America/Chicago'})+' CT';
+
+function yieldLine(y) {
+  const parts = [];
+  if (y.source === 'snapshot') parts.push('Saved copy from '+healthTime(y.asOf));
+  if (y.status === 'POST_OVERHAUL_PROBATION')
+    parts.push('On probation'+(y.windowRuns ? ' · '+y.runs+' of '+y.windowRuns+' batches' : ''));
+  const batch = y.latestBatch;
+  const percent = Math.round(y.rate*1000)/10+'%';
+  if (y.starts && (!batch || y.runs > 1)) {
+    parts.push(y.wins+' of '+y.starts+' passed first try ('+percent+')');
+    if (y.finalWins != null && y.finalWins !== y.wins) parts.push(y.finalWins+' after revisions');
+  } else if (!y.starts && y.status !== 'POST_OVERHAUL_PROBATION') parts.push('No usable attempt log');
+  if (batch) parts.push(healthDate(batch.date)+' batch '+batch.wins+'/'+batch.starts+' first try'+
+    (y.runs === 1 ? ' ('+percent+')' : '')+', '+batch.finalWins+' ready');
+  if (y.status === 'FACTORY_OVERHAUL_REQUIRED' && y.source !== 'snapshot') parts.push('Review production before starting more');
+  return parts.join(' · ');
+}
+
+function audienceLine(a, generatedAt) {
+  if (a.status === 'unavailable') return 'Viewer numbers unavailable';
+  const parts = [];
+  if (a.views != null) parts.push(a.views.toLocaleString('en-US')+' views');
+  if (a.shares != null) parts.push(a.shares.toLocaleString('en-US')+' shares');
+  if (a.ctrPct != null) parts.push(a.ctrPct+'% click-through');
+  if (a.ret30Pct != null) parts.push(a.ret30Pct+'% still watching at 30s');
+  if (!parts.length) parts.push(a.status === 'PRE_LAUNCH_NO_VIEWER_DATA' ? 'Nothing published yet' : 'No viewer numbers yet');
+  if (a.claims) parts.push('Viewers confirmed '+a.claims.confirmed+'/'+a.claims.checked+' predicted wins');
+  if (a.flags.includes('AI_BLIND_SPOT') && !a.derivedFlags?.includes('AI_BLIND_SPOT'))
+    parts.push('Review scores disagree with viewers');
+  if (a.flags.includes('FORMULA_FATIGUE'))
+    parts.push(a.repeatCount ? 'Same format '+a.repeatCount+' times in a row' : 'Format repeated too often');
+  if (a.flags.includes('PRE_LAUNCH_PERFECTIONISM_ALERT')) {
+    const episode = a.polish?.episode ? 'Episode '+a.polish.episode+' · ' : '';
+    parts.push(a.polish ? episode+a.polish.rounds+' polish rounds, still unpublished' : 'Too many edits before release');
+  }
+  parts.push((a.asOf ? 'As of ' : 'Ledger ')+healthTime(a.asOf ?? generatedAt));
+  return parts.join(' · ');
+}
+
 function healthStrip(data) {
-  const rows = data.verticals.filter(v=>v.yieldHealth).map(v=>{
-    const y = v.yieldHealth, low = y.status === 'FACTORY_OVERHAUL_REQUIRED';
-    const detail = y.starts ? y.wins+' of '+y.starts+' passed first try ('+Math.round(y.rate*100)+'%)' : 'No usable attempt log';
-    const final = y.finalWins == null ? '' : ' · '+y.finalWins+' after revisions';
-    const label = low ? 'Review production before starting more' : y.status === 'OK' ? 'OK' : 'Unknown';
-    return '<li class="'+(low?'low':'')+'"><b>'+h(v.label)+'</b> '+h(detail+final)+' · '+label+'</li>';
+  const rows = data.verticals.filter(v=>v.yieldHealth || v.attention).map(v=>{
+    const y = v.yieldHealth, a = v.attention;
+    const low = a?.flags?.length || a?.status === 'unavailable' ||
+      (y && (!['OK','HEALTHY'].includes(y.status) || y.source === 'snapshot'));
+    const lines = [a && audienceLine(a,data.attention.generatedAt),y && yieldLine(y)].filter(Boolean);
+    return '<li class="'+(low?'low':'')+'"><b>'+h(v.label)+'</b> '+lines.map(h).join('<br>')+'</li>';
   });
+  if (data.attention?.status === 'unavailable') rows.push('<li>Viewer numbers could not be read.</li>');
   if (data.concepts?.source === 'unavailable') rows.unshift('<li class="low">Review paused. The retired concepts list could not be checked.</li>');
   return rows.length ? '<ul class="yield-strip" aria-label="Channel health">'+rows.join('')+'</ul>' : '';
 }

@@ -19,6 +19,7 @@ import { clean } from './voice.mjs';
 import { packageReady } from './video-proof.mjs';
 import { drafts } from './drafts.mjs';
 import { conceptPolicy, draftConcept } from './concepts.mjs';
+import { attentionHealth } from './attention.mjs';
 import { channelHealth, proofDiagnostics } from './factory.mjs';
 import { repurposer } from './repurpose.mjs';
 import { outliers } from './outliers.mjs';
@@ -444,8 +445,9 @@ export function createDesk(
         if (name === 'api/inbox' || name === 'api/channel-health') {
           const box = await decisions(true, url.searchParams.get('archived') === '1');
           await channelHealth(config,box.verticals);
+          box.attention = await attentionHealth(config,box.verticals);
           const diagnostics = {missingProof:proofDiagnostics(box.items)};
-          if (name === 'api/channel-health') return json({channels:box.verticals,concepts:box.concepts,diagnostics});
+          if (name === 'api/channel-health') return json({channels:box.verticals,attention:box.attention,concepts:box.concepts,diagnostics});
           return json({...box,diagnostics});
         }
         if (name === 'api/outliers') return json(await rivals());

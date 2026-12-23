@@ -44,7 +44,10 @@ export function loadConfig(base = root, override = process.env.CONTENTOS_LOCAL) 
     c.killedConcepts = join(base,'KILLED-CONCEPTS.json');
   if (c.killedConceptsSnapshot) c.killedConceptsSnapshot = resolve(base,c.killedConceptsSnapshot);
   else if (c.killedConcepts || existsSync(snapshot)) c.killedConceptsSnapshot = snapshot;
-  if (c.yieldLedgers) c.yieldLedgers = c.yieldLedgers.map(p => ({...p,path:resolve(base,p.path)}));
+  if (c.attentionLedger) c.attentionLedger = resolve(base,c.attentionLedger);
+  if (c.yieldLedgers) c.yieldLedgers = c.yieldLedgers.map(p => ({
+    ...p,path:resolve(base,p.path),...(p.snapshot && {snapshot:resolve(base,p.snapshot)})
+  }));
   if (c.leadDelivery) for (const key of ['cli', 'database']) c.leadDelivery[key] = resolve(base, c.leadDelivery[key]);
   if (c.watchFolders) {
     c.watchFolders = c.watchFolders.map((p) => resolve(base, p));

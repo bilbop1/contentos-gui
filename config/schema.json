@@ -280,6 +280,7 @@
       "minLength": 1
     },
     "killedConceptsSnapshot": { "type": "string", "minLength": 1 },
+    "attentionLedger": { "type": "string", "minLength": 1 },
     "yieldLedgers": {
       "type": "array",
       "maxItems": 48,
@@ -289,7 +290,8 @@
         "required": ["id", "path"],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
-          "path": { "type": "string", "minLength": 1 }
+          "path": { "type": "string", "minLength": 1 },
+          "snapshot": { "type": "string", "minLength": 1 }
         }
       }
     },

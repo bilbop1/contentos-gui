@@ -241,7 +241,15 @@ test('studio landing has no form fields, delays each decision and U cancels with
     sha256:require('../server/connectors/oauth.mjs').hash(fs.readFileSync(f.files.clip)),blockingIssues:[issue]}));
   const c = await desk(t, f.adapter,{prepare(dir){
     fs.mkdirSync(join(dir,'local'));
-    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({yieldLedgers:[{id:'second',path:join(f.dir,'attempts.jsonl')}]}));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({attentionLedger:'viewer.json',
+      yieldLedgers:[{id:'second',path:join(f.dir,'attempts.jsonl')},{id:'first',path:join(dir,'runs.json')}]}));
+    fs.writeFileSync(join(dir,'runs.json'),JSON.stringify({
+      runs:[{batch_date:'2026-01-05',planned:8,first_attempt_ready:1,final_ready:3}],
+      health:{status:'POST_OVERHAUL_PROBATION',circuit_open:false,overhaul_certified:true,overhaul_after_date:'2026-01-04',
+        window_runs:3,runs_evaluated:1,total_planned:8,total_first_attempt_ready:1,total_final_ready:3}}));
+    fs.writeFileSync(join(dir,'viewer.json'),JSON.stringify({schema_version:1,generated_at:'2026-01-06T12:00:00Z',
+      channels:{second:{status:'ANALYZED',facts:{views:112,shares:3,claim_checks:[{result:'REFUTED'}]},
+        analysis:{flags:['FORMULA_FATIGUE']}}}}));
   }});
   const html = (await (await fetch(c.url + '/')).text()).replace('<html lang="en">', '<html lang="en" data-delay="120">');
   const win = new JSDOM(html, { url: c.url, pretendToBeVisual: true }).window;
@@ -270,7 +278,13 @@ test('studio landing has no form fields, delays each decision and U cancels with
   await import(pathToFileURL(join(__dirname, '../studio/main.mjs')).href + '?landing=' + Math.random());
   await wait(() => doc.querySelectorAll('.card[data-id]').length === 3);
   assert.equal(doc.querySelectorAll('input, textarea, select, form').length, 0);
-  assert.match(doc.querySelector('.yield-strip .low').textContent,/0 of 1 passed first try/);
+  const health=doc.querySelector('.yield-strip').textContent;
+  assert.match(health,/0 of 1 passed first try/);
+  assert.match(health,/112 views · 3 shares/);
+  assert.match(health,/Viewers confirmed 0\/1 predicted wins/);
+  assert.match(health,/Format repeated too often/);
+  assert.match(health,/On probation · 1 of 3 batches/);
+  assert.match(health,/Jan 5 batch 1\/8 first try \(12\.5%\), 3 ready/);
   const recipe = doc.querySelector('.recipe');
   recipe.querySelector('summary').click();
   assert.ok(recipe.open);
@@ -1418,9 +1432,20 @@ test('exact-package proof and optional channel health reach the desk without gra
   fs.writeFileSync(ledger,JSON.stringify({attempts:[{passed:true},{status:'crash'},{},{passed:false}]}));
   const c=await desk(t,f.adapter,{prepare:dir=>{
     fs.mkdirSync(join(dir,'local'));
-    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({yieldLedgers:[{id:'second',path:ledger}]}));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({attentionLedger:join(f.dir,'audience.json'),
+      yieldLedgers:[{id:'second',path:ledger}]}));
   }});
   const info=await c.get('channel-health');
+  assert.equal(info.attention.status,'unconfigured');
+  fs.writeFileSync(join(f.dir,'audience.json'),JSON.stringify({schema_version:1,generated_at:'2026-01-06T12:00:00Z',
+    channels:{'Harbor Kitchen':{status:'ANALYZED',analysis:{flags:[]},facts:{views:30},notes:['hidden text']}}}));
+  const refreshed=await c.get('channel-health');
+  const feed=await c.get('inbox');
+  assert.equal(refreshed.attention.status,'available');
+  const current=refreshed.channels.find(v=>v.id==='second');
+  assert.equal(current.attention.views,30);
+  assert.deepEqual(feed.verticals.find(v=>v.id==='second').attention,current.attention);
+  assert.doesNotMatch(JSON.stringify(refreshed),/hidden text|audience\.json/);
   assert.equal(info.channels.find(v=>v.id==='second').yieldHealth.status,'FACTORY_OVERHAUL_REQUIRED');
   assert.equal(info.channels.find(v=>v.id==='first').yieldHealth,undefined);
   assert.ok(info.diagnostics.missingProof.some(i=>i.id==='second.card'));

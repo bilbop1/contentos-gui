@@ -112,3 +112,24 @@ For optional local yield data set `yieldLedgers` to an array such as `[{"id":"ha
 The last 12 starts count, including a partial window. Mark every retry with `retry:true` or a per-piece `attempt_number` above 1. A win needs a positive recorded result. A missing result contributes zero wins. The example reports 1 of 4, rate 0.25. Below one third, yieldHealth.status is FACTORY_OVERHAUL_REQUIRED. Exactly one third qualifies as OK. Missing optional logs omit the field. Invalid logs and empty windows report UNKNOWN. The rate reflects only recorded starts.
 
 For individual starts, first_attempt_passed is a strict boolean. False remains a loss even when a later retry passes. A batch ledger can instead provide runs with batch_date, planned, first_attempt_ready and optional final_ready. The desk sums counts over the latest window_runs batches (default three). It reports finalWins and finalRate separately. It never credits a later recovery as a first-pass win. A channel can use a different production threshold. These diagnostics leave its controls alone.
+
+## Viewer results and production status
+
+GET /api/channel-health and GET /api/inbox read the same optional files on each request. The visible desk refreshes during idle review. These readings are advisory. They never approve an item or change a production control.
+
+A private configuration can use this example.
+
+~~~json
+{
+  "attentionLedger": "local/viewers.json",
+  "yieldLedgers": [{"id":"harbor","path":"local/runs.json","snapshot":"local/previous-health.json"}]
+}
+~~~
+
+The viewer ledger uses schema_version 1, generated_at and a channels object keyed by desk channel ID or unique display label. Each entry has a status, analysis, optional facts and published records. The JSON is authoritative. The Markdown report is for reading. Top-level attention reports available with generatedAt, unconfigured for an absent file, or unavailable for invalid input. Each matched channel exposes attention with measured counts, optional ctrPct and ret30Pct, and flags. The desk prefers channel totals. It sums counts only for complete published sets and never averages percentages across posts. The ledger time can be later than the measurement time.
+
+AI_BLIND_SPOT, FORMULA_FATIGUE and PRE_LAUNCH_PERFECTIONISM_ALERT are advisory. If viewer checks refute every decided prediction, derivedFlags identifies the extra AI_BLIND_SPOT warning separately from the producer's analysis. Pending checks are excluded. The API omits notes, source paths, unpublished titles and raw records.
+
+When a batch file includes health, its status and circuit_open govern. The counts, dates and number of batches must agree with the reported window. Certified resets exclude batches through overhaul_after_date. POST_OVERHAUL_PROBATION can have no runs yet. latestBatch shows the newest contributing date and first and final counts. Older files without health retain the rolling calculation described above.
+
+Only a missing configured live yield file can use the optional snapshot, a saved channel-health response matched by exact channel ID. The desk labels this source snapshot and shows its file time. An invalid live file reports UNKNOWN. Missing optional inputs never require a network connection.
