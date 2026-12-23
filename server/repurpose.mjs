@@ -122,13 +122,13 @@ function sealed(kit) {
   return Number.isFinite(createdAt) && signature === sha(content);
 }
 
-export function repurposer({ dir, decisions, cuts, events, hyperframes, killedConcepts, killedConceptsSnapshot, now = Date.now }) {
+export function repurposer({ dir, decisions, cuts, events, hyperframes, killedConcepts, killedConceptsSnapshot, killedConceptsLocal, now = Date.now }) {
   const base = join(dir, 'repurpose');
   const folder = (item) => join(base, item.id + '.' + item.hash.slice(0, 16));
   let pending = Promise.resolve();
 
   const killedReason = item => item.conceptBlock ? item.blocked :
-    conceptPolicy({killedConcepts,killedConceptsSnapshot}).reason(item);
+    conceptPolicy({killedConcepts,killedConceptsSnapshot,killedConceptsLocal}).reason(item);
 
   // Reads the permanent cut history and the owner's latest call for these exact bytes, on any item.
   function sentBack(item) {

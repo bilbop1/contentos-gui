@@ -140,3 +140,43 @@ test('exact source identifiers and prompts are covered, explicitly ruled out ide
     assert.ok(policy.reason({...item,...value}));
   assert.equal(policy.reason({...item,viral_edge_vs_rival:{ruled_out_cliches:['foggy poster']}}),null);
 });
+
+test('renderer fields, active drawing flags and renamed local IDs are checked before display',t=>{
+  const {config,primary}=fixture(t);
+  fs.writeFileSync(primary,JSON.stringify({schema_version:1,killed_concepts:[
+    {id:'drawing',scope:'global',banned_patterns:['ink_banner_card','ink overlay','pillow overlay']},
+    {id:'old-issue',scope:'harbor',banned_ids:['harbor.old-1']},
+  ]}));
+  const policy=conceptPolicy(config);
+  for (const patch of [{card:{kind:'ink_banner_card'}},{templateId:'ink-banner-card'},
+    {renderer:'ink_overlay'},{pillow_overlay:true},{pillowOverlay:true},
+    {legacyIds:['old-1']},{id:'old-1'}])
+    assert.ok(policy.reason({...item,...patch}),JSON.stringify(patch));
+  for (const patch of [{card:{kind:'original_photo'}},{pillow_overlay:false},
+    {id:'old-1',vertical:'garden'},{notes:['ink_banner_card']}])
+    assert.equal(policy.reason({...item,...patch}),null);
+});
+
+test('local retirements add to both shared and fallback policy and follow exact media bytes',t=>{
+  const {config,home,primary,snapshot}=fixture(t);
+  const file=join(home,'local','retired.json'), digest='a'.repeat(64);
+  config.killedConceptsLocal=file;
+  assert.equal(conceptPolicy(config).source,'unavailable');
+  const save = hash => fs.writeFileSync(file,JSON.stringify({schema_version:1,killed_concepts:[
+    {id:'old-media',scope:'harbor',banned_hashes:[hash]}]}));
+  save(digest);
+  const first=conceptPolicy(config);
+  assert.equal(first.source,'registry');
+  assert.ok(first.reason({...item,hash:digest}));
+  assert.equal(first.reason({...item,vertical:'garden',hash:digest}),null);
+  assert.equal(first.reason({...item,hash:'b'.repeat(64)}),null);
+  fs.renameSync(primary,snapshot);
+  const next=conceptPolicy(config);
+  assert.equal(next.source,'snapshot');
+  for(const patch of [{master:{hash:digest}},{takes:[{hash:digest}]},{title:'Foggy poster'}])
+    assert.ok(next.reason({...item,...patch}));
+  save('b'.repeat(64));
+  assert.notEqual(conceptPolicy(config).revision,first.revision);
+  save('bad');
+  assert.equal(conceptPolicy(config).source,'unavailable');
+});

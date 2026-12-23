@@ -23,7 +23,7 @@ import { attentionHealth } from './attention.mjs';
 import { channelHealth, proofDiagnostics } from './factory.mjs';
 import { repurposer } from './repurpose.mjs';
 import { outliers } from './outliers.mjs';
-import { inbox } from './inbox.mjs';
+import { inbox, channelInbox } from './inbox.mjs';
 import { SignInIssue } from './connectors/oauth.mjs';
 import { publisher } from './connectors/publish.mjs';
 import { metaConnector } from './connectors/meta.mjs';
@@ -223,7 +223,7 @@ export function createDesk(
     media:shelf.file, poster:shelf.poster, exported:edit.exported, appsFile:join(root ?? process.cwd(),'local','oauth-apps.json'), ...publishing });
   const outbox = drafts({dir:root ?? config.dataDir,decisions,videos,meta,now});
   // Local planning files only. Neither of these can reach a connector.
-  const repurpose = repurposer({dir:root ?? config.dataDir,decisions,cuts:db.cuts,events:db.decisions,hyperframes:config.hyperframes,killedConcepts:config.killedConcepts,killedConceptsSnapshot:config.killedConceptsSnapshot,now});
+  const repurpose = repurposer({dir:root ?? config.dataDir,decisions,cuts:db.cuts,events:db.decisions,hyperframes:config.hyperframes,killedConcepts:config.killedConcepts,killedConceptsSnapshot:config.killedConceptsSnapshot,killedConceptsLocal:config.killedConceptsLocal,now});
   const rivals = outliers(config,{now,channels:async()=>[...(await shelf.list()).verticals,...db.channels()]});
   const server = createServer(async (req, res) => {
     const json = (data, status = 200) => {
@@ -443,9 +443,14 @@ export function createDesk(
         if (name === 'api/setup/status') return json({ ...await brain.status(), transcriber: await probeTranscriber(config), portable: !!config.watchFolders, folders: config.watchFolders?.length ?? 0 });
         if (name === 'api/config') return json(display(config));
         if (name === 'api/inbox' || name === 'api/channel-health') {
-          const box = await decisions(true, url.searchParams.get('archived') === '1');
+          let box = await decisions(true, url.searchParams.get('archived') === '1');
           await channelHealth(config,box.verticals);
           box.attention = await attentionHealth(config,box.verticals);
+          const channel = url.searchParams.get('channel');
+          if (channel && channel !== 'all') {
+            box = channelInbox(box,channel);
+            requireValue(box,'Choose one of the listed channels.',404);
+          }
           const diagnostics = {missingProof:proofDiagnostics(box.items)};
           if (name === 'api/channel-health') return json({channels:box.verticals,attention:box.attention,concepts:box.concepts,diagnostics});
           return json({...box,diagnostics});

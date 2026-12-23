@@ -1465,3 +1465,35 @@ test('exact-package proof and optional channel health reach the desk without gra
   assert.equal(stale.creativeProof,undefined);
   assert.equal(stale.owner,false);
 });
+
+test('scoped inbox hides retired bytes even under a new name and keeps archive access explicit',async t=>{
+  const f=fixture(t);
+  const rules=join(f.dir,'extra.json');
+  const hash=require('node:crypto').createHash('sha256').update(fs.readFileSync(f.files.card)).digest('hex');
+  const put=h=>fs.writeFileSync(rules,JSON.stringify({schema_version:1,killed_concepts:[
+    {id:'old-cover',scope:'second',banned_hashes:[h]}]}));
+  put(hash);
+  const c=await desk(t,f.adapter,{prepare(dir){
+    fs.mkdirSync(join(dir,'local'));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({killedConceptsLocal:rules}));
+  }});
+  const scoped=await c.get('inbox?channel=harbor-kitchen');
+  assert.deepEqual(scoped.items.map(i=>i.id),['second.still']);
+  assert.equal(scoped.owner,0);
+  assert.equal(scoped.archivedCount,1);
+  assert.equal(scoped.agents.length,0);
+  assert.deepEqual(scoped.verticals.map(v=>v.id),['second']);
+  assert.equal((await fetch(c.url+'/api/artifacts/'+hash+'/stream')).status,404);
+  const archive=await c.get('inbox?channel=second&archived=1');
+  const retired=archive.items.find(i=>i.id==='second.card');
+  assert.ok(retired.archived && !retired.owner && !retired.stream && !retired.restorable);
+  const other=await c.get('inbox?channel=first');
+  assert.equal(other.archivedCount,0);
+  assert.equal(other.concepts.withheld.length,0);
+  assert.ok(other.items.length && other.items.every(i=>i.vertical==='first'));
+  assert.equal((await fetch(c.url+'/api/inbox?channel=missing')).status,404);
+  put('b'.repeat(64));
+  const live=await c.get('inbox?channel=second');
+  assert.equal(live.owner,1);
+  assert.notEqual(live.cutVersion,scoped.cutVersion);
+});

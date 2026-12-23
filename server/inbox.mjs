@@ -2,6 +2,7 @@ import { draftConcept } from './concepts.mjs';
 import { applyPackage } from './package.mjs';
 import { pipeline } from './model.mjs';
 import { formats } from '../studio/rules.mjs';
+import { scoped } from '../studio/channels.mjs';
 
 // One decision surface. Real artifacts, workspace clashes and agent holds become cards; only
 // items that genuinely need the owner count toward the queue.
@@ -276,4 +277,20 @@ export function inbox({ index, policy, state, events, cuts, archived = null, inc
       beforeMaster: dated.filter((r) => r.beforeMaster).length,
     },
   };
+}
+
+// Exact IDs win. Only a unique display-name slug can stand in for an ID.
+// Resolve after policy checks so a filter can never bring back a retired item.
+export function channelInbox(box, channel) {
+  const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  const matches = box.verticals.filter(v=>slug(v.label) === channel);
+  const lane = box.verticals.find(v=>v.id===channel) ?? (matches.length === 1 && matches[0]);
+  if (!lane) return null;
+  const result = scoped(box,lane.id);
+  const belongs = r => r.id === lane.id || r.id.startsWith(lane.id+'.');
+  result.owner = lane.owner;
+  result.archivedCount = lane.archivedCount ?? 0;
+  result.concepts = {...box.concepts,withheld:box.concepts.withheld.filter(belongs)};
+  result.freshness = box.freshness.filter(belongs);
+  return result;
 }

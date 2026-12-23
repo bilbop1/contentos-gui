@@ -93,7 +93,7 @@ POST /rooms/ID/ballot with judge to begin or resume. Present only the returned c
 
 The private overlay can set `killedConcepts` to a version 1 JSON registry. A portable installation can place that file at the workspace root as `KILLED-CONCEPTS.json` or put a private copy in `local/KILLED-CONCEPTS.json`. Set `killedConceptsSnapshot` to choose a different fallback. Refresh that copy when the policy changes. Never commit operator policies.
 
-A registry has a nonempty `killed_concepts` array. Each rule has an `id`, a channel `scope` (default `global`) and at least one exact `banned_ids` entry or case-insensitive regular expression in `banned_patterns`. The desk also checks the concept ID. For example, this fictional rule retires a map design in one channel.
+A registry has a nonempty `killed_concepts` array. Each rule has an `id`, a channel `scope` (default `global`) and one or more exact IDs in `banned_ids`, case-insensitive expressions in `banned_patterns` or full SHA-256 values in `banned_hashes`. The desk also checks the concept ID. For example, this fictional rule retires a map design in one channel.
 
 ~~~json
 {"schema_version":1,"killed_concepts":[{"id":"cold-map","scope":"harbor","banned_ids":["map-2"],"banned_patterns":["frozen atlas"]}]}
@@ -133,3 +133,11 @@ AI_BLIND_SPOT, FORMULA_FATIGUE and PRE_LAUNCH_PERFECTIONISM_ALERT are advisory. 
 When a batch file includes health, its status and circuit_open govern. The counts, dates and number of batches must agree with the reported window. Certified resets exclude batches through overhaul_after_date. POST_OVERHAUL_PROBATION can have no runs yet. latestBatch shows the newest contributing date and first and final counts. Older files without health retain the rolling calculation described above.
 
 Only a missing configured live yield file can use the optional snapshot, a saved channel-health response matched by exact channel ID. The desk labels this source snapshot and shows its file time. An invalid live file reports UNKNOWN. Missing optional inputs never require a network connection.
+
+## Additional retirement rules and channel filters
+
+An operator can set `killedConceptsLocal` to a private supplemental registry in the same format. It adds restrictions to the primary list and its snapshot. If this extra file is configured, a missing or invalid copy suspends review. Refresh the private snapshot separately after changing the shared list.
+
+A hash rule follows the exact bytes of an item, master or take even when its title, filename and ID change. Each channel scope still applies. Recoded files have different hashes. Supply the actual format, renderer, card template and overlay details with the source metadata so a new render can be checked. A filename alone cannot establish how an image was produced.
+
+GET /api/inbox?channel=harbor selects an exact channel ID or a unique lowercase display label with punctuation and spaces replaced by hyphens. An unknown or ambiguous selection returns 404. The filter also applies to /api/channel-health. Withheld history requires archived=1 and has no active review actions or stream.

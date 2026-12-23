@@ -42,6 +42,7 @@ export function loadConfig(base = root, override = process.env.CONTENTOS_LOCAL) 
   const snapshot = join(base,'local','KILLED-CONCEPTS.json');
   if (!c.killedConcepts && existsSync(join(base,'KILLED-CONCEPTS.json')))
     c.killedConcepts = join(base,'KILLED-CONCEPTS.json');
+  if (c.killedConceptsLocal) c.killedConceptsLocal = resolve(base,c.killedConceptsLocal);
   if (c.killedConceptsSnapshot) c.killedConceptsSnapshot = resolve(base,c.killedConceptsSnapshot);
   else if (c.killedConcepts || existsSync(snapshot)) c.killedConceptsSnapshot = snapshot;
   if (c.attentionLedger) c.attentionLedger = resolve(base,c.attentionLedger);
