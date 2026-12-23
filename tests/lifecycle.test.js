@@ -105,3 +105,49 @@ test('the shared episode manifest retires a still-indexed file without editing i
   assert.equal((await get('inbox?archived=1')).items[0].lifecycle,'shelved');
   assert.equal(await status('artifacts/'+current.hash+'/stream'),404);
 });
+
+test('a rejected upload original stays rejected as a review file and under a later cut',()=>{
+  const {cutLedger}=require('../server/cuts.mjs');
+  const db=new DatabaseSync(':memory:');
+  try {
+    const cuts=cutLedger(db), master={hash:'a'.repeat(64)};
+    const old={id:'harbor.film',hash:'b'.repeat(64),kind:'video',master};
+    cuts.record(old,'rejected','New sound needed','owner',1);
+    // Later work on the same cut must not hide why the original was locked.
+    cuts.record(old,'working','Fixing the sound','lead',2);
+    const original={id:old.id,hash:master.hash,kind:'video'};
+    cuts.decorate(original,3);
+    assert.equal(original.cut.blocked,true);
+    assert.equal(original.cut.rejected,true,'the rejected original itself');
+    const next={...old,hash:'c'.repeat(64)};
+    cuts.record(next,'paused','Trim the end','owner',4);
+    cuts.decorate(next,5);
+    assert.equal(next.cut.rejected,true,'a new preview still paired with the rejected original');
+    const fresh={...old,hash:'d'.repeat(64),master:{hash:'e'.repeat(64)}};
+    cuts.decorate(fresh,6);
+    assert.deepEqual([fresh.cut.rejected,fresh.cut.blocked],[false,false],'control: a new cut with a new original');
+    const held={id:'harbor.other',hash:'f'.repeat(64),kind:'video',master:{hash:'9'.repeat(64)}};
+    cuts.record(held,'paused','Trim the end','owner',7);
+    cuts.decorate(held,8);
+    assert.equal(held.cut.rejected,false,'control: a requested fix is not a rejection');
+  } finally {db.close();}
+});
+
+test('preview pictures follow the same retired-cut rule as the video file',async t=>{
+  const {item,save,drop,get,post,status}=await fixture(t);
+  const live=(await get('inbox')).items[0];
+  const both=async hash=>Promise.all(['stream','poster','poster-alt'].map(k=>status('artifacts/'+hash+'/'+k)));
+  // The sample is not a real video, so a current cut gets past the lock and only then fails to draw.
+  const shown=await both(live.hash);
+  assert.equal(shown[0],200);
+  assert.ok(!shown.slice(1).includes(404),'control: a current cut is not locked out');
+  // Hidden by the owner. The file is still indexed, so only the decision can lock it.
+  assert.equal(await post('inbox/harbor.river/archive',{archived:true}),200);
+  assert.deepEqual(await both(live.hash),[404,404,404]);
+  assert.equal(await post('inbox/harbor.river/archive',{archived:false}),200);
+  assert.equal(await status('artifacts/'+live.hash+'/stream'),200);
+  // Replaced by a newer cut, with the old picture as the very first request.
+  drop(2);save(item(2),item(1));
+  assert.equal(await status('artifacts/'+live.hash+'/poster'),404);
+  assert.deepEqual(await both(live.hash),[404,404,404]);
+});

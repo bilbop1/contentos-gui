@@ -271,6 +271,41 @@
         "database": { "type": "string", "minLength": 1 }
       }
     },
+    "hyperframes": {
+      "type": "string",
+      "minLength": 1
+    },
+    "killedConcepts": {
+      "type": "string",
+      "minLength": 1
+    },
+    "killedConceptsSnapshot": { "type": "string", "minLength": 1 },
+    "yieldLedgers": {
+      "type": "array",
+      "maxItems": 48,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "path": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "rivalPools": {
+      "type": "array",
+      "maxItems": 48,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "path": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "editProjects": {
       "type": "string",
       "minLength": 1

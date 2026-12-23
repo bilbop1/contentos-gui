@@ -635,3 +635,20 @@ test('channel lock survives reload and excludes other episodes, shortcuts and ac
   win.document.querySelector('kbd').replaceWith('Keyboard shortcuts');
   assert.throws(() => check(win.document));
 });
+
+test('retiring a workspace concept holds the calendar and prevents a second approval',async t=>{
+  const c=await desk(t), b=await c.brand();
+  const d=await c.send('drafts',post(b.id,[{platform:'x',caption:'Frozen atlas',when:'2027-02-02T13:30'}]));
+  await approve(c,d);
+  assert.equal((await c.get('calendar'))[0].status,'ready locally');
+  fs.writeFileSync(join(c.dir,'KILLED-CONCEPTS.json'),JSON.stringify({schema_version:1,
+    killed_concepts:[{id:'cold',scope:'global',banned_patterns:['frozen atlas']}]}));
+  await c.restart();
+  assert.equal((await c.get('calendar'))[0].status,'held');
+  const row=await c.get('drafts/'+d.id);
+  assert.equal(row.history.length,1);
+  assert.equal(row.variants[0].decision,undefined);
+  await c.send('drafts/'+d.id+'/x/review',proof(d),'POST',409);
+  await c.send('drafts',{...post(b.id),metadata:{concept:'Frozen atlas'}},'POST',409);
+  await c.send('drafts/'+d.id,{...row,concept_id:'cold'},'PUT',409);
+});

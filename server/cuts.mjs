@@ -102,6 +102,10 @@ export function cutLedger(db) {
     AND state IN ('working','rejected','queued','awaiting_pickup','paused','done') LIMIT 1`);
   const stopWatchedSha = db.prepare(`SELECT 1 FROM cut_events WHERE itemId LIKE 'folder-%' AND (sha256=? OR master=?)
     AND state IN ('working','rejected','queued','awaiting_pickup','paused','done') LIMIT 1`);
+  // Any item, either role. The same bytes under another name are still the bytes that were sent back.
+  const stopAnywhere = db.prepare(`SELECT 1 FROM cut_events WHERE (sha256=? OR master=?)
+    AND state IN ('working','rejected','queued','awaiting_pickup','paused','done') LIMIT 1`);
+  const locked = (hash) => !!stopAnywhere.get(hash, hash);
   const aliasesOf = (item) => {
     const extra = Array.isArray(item?._legacyIds) ? item._legacyIds : Array.isArray(item?.legacyIds) ? item.legacyIds : [];
     return [...new Set([item?.id, ...extra].filter((x) => typeof x === 'string' && x))];
@@ -134,7 +138,7 @@ export function cutLedger(db) {
     const watched = isWatched(item);
     const prev = rowsFor(item).find((r) => r.sha256 === hash) ?? null;
     const known = versions.all(id);
-    requireValue(held(state) || state === 'archived' || !known.slice(1).some(r=>r.sha256===hash),
+    requireValue(held(state) || state === 'archived' || !superseded(item),
       'This cut has been superseded.',409);
     requireValue(held(state) || state === 'archived' ||
       (!blocked(id, hash, aliases, watched) && !blocked(id, master, aliases, watched)),
@@ -146,6 +150,8 @@ export function cutLedger(db) {
     if (prev?.itemId === id && prev.state === state && prev.reason === text && prev.activeWorker === worker && prev.master === master && prev.clientRequestId === clientRequestId) return prev;
     return insert.get(id,hash,master,state,text,at,updatedBy,worker,clientRequestId);
   }
+  // A newer file for the same item was registered after this one.
+  const superseded = ({id, hash}) => versions.all(id).slice(1).some(r=>r.sha256===hash);
   function describe(item, at, decisionHash) {
     const aliases = aliasesOf(item).slice(1);
     const watched = isWatched(item);
@@ -172,7 +178,9 @@ export function cutLedger(db) {
     }
     const rows = rowsFor(item);
     const current = rows.find(r=>r.sha256 === item.hash) ?? rows.find(r=>r.master === item.hash);
-    const rejected = rows.some(r=>r.sha256 === item.hash && r.state === 'rejected');
+    // The lock covers the review file and the upload original, whichever role the file has now.
+    const own = [item.hash,item.master?.hash].filter(Boolean);
+    const rejected = rows.some(r=>r.state === 'rejected' && (own.includes(r.sha256) || own.includes(r.master)));
     const state = current.state === 'archived' ? 'archived' : isBlocked && !held(current.state) ? 'rejected' : current.state;
     return { ...present({...current,state},true), itemId:item.id, sha256:item.hash, rejected,
       blocked:isBlocked || originalBlocked,
@@ -221,5 +229,5 @@ export function cutLedger(db) {
     delete item.recommendation;
     delete item.ifSkipped;
   }
-  return { registerCut, registered:id=>!!versions.get(id), record, unarchive, decorate, blocked, observe, refresh, configure:path=>{database=path;}, revision:()=>revision.get().n+':'+generation };
+  return { registerCut, registered:id=>!!versions.get(id), record, unarchive, decorate, blocked, locked, superseded, observe, refresh, configure:path=>{database=path;}, revision:()=>revision.get().n+':'+generation };
 }

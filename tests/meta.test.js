@@ -706,7 +706,7 @@ test('Page approvals stay local until unlocked, then reserve cancellable slots o
   assert.equal(mock.log[0].form.published,'false');
   assert.equal(mock.log[0].form.unpublished_content_type,'SCHEDULED');
   await c.decide('note');
-  assert.ok((await result('note')).slot>=first.slot+900000);
+  assert.ok((await result('note')).slot>=first.slot+3*3600000);
   const cancelSlot=()=>fetch(c.url+'/api/drafts/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item:'kitchen.later',seq:approved.rev})});
   mock.knobs.alreadyLive=true;
   assert.equal((await cancelSlot()).status,409);
@@ -813,4 +813,35 @@ test('a reserved slot reads as scheduled before its time and as published once t
   await c.checkComments();
   const done=await c.item('later');
   assert.deepEqual([done.drafts[0].state,done.drafts[0].label,done.drafts[0].comment],['posted','Posted on Facebook with the first comment','posted']);
+});
+
+test('posts approved in one sitting go out at least three hours apart and reuse a cancelled opening',async t=>{
+  const HOUR=3600000;
+  let time=Date.UTC(2026,11,22,15,0,20);
+  const mock=await mockGraph(t), f=fixture(t), c=await desk(t,f,mock,{now:()=>time});
+  await c.connect();
+  assert.equal((await c.meta('mode',{mode:'schedule',page:PAGE,enabled:true}))[1].unlocked,true);
+  const queue=async id=>{
+    const a=await c.decide(id);
+    for(let n=0;n<120;n++) {
+      const d=(await c.item(id)).drafts?.[0];
+      if (d?.state==='scheduled') return {...d,seq:a.rev};
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.fail('Missing slot');
+  };
+  const rows=[];
+  for (const id of ['card','later','tip','changed']) { rows.push(await queue(id)); time+=5000; }
+  const slots=rows.map(r=>r.slot);
+  assert.equal(slots[0],Date.UTC(2026,11,22,15,16),'the first one keeps the 15-minute notice');
+  assert.deepEqual(slots.slice(1).map((s,n)=>s-slots[n]),[3*HOUR,3*HOUR,3*HOUR]);
+  assert.ok(slots.every(s=>s%60000===0),'every time lands on a whole minute');
+  assert.deepEqual(mock.posts('/photos').map(e=>Number(e.form.scheduled_publish_time)*1000),slots,'Facebook gets the same times');
+
+  const res=await fetch(c.url+'/api/drafts/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({item:'kitchen.card',seq:rows[0].seq})});
+  assert.equal(res.status,200);
+  assert.equal((await queue('note')).slot,slots[0],'a cancelled time opens up again');
+  // A post that already went out still counts for three hours.
+  time=slots[3]+HOUR;
+  assert.equal((await queue('refused')).slot,slots[3]+3*HOUR);
 });

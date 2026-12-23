@@ -24,3 +24,4 @@ contentos.config.json
 # Connector credentials and audit store. Never commit.
 data/secrets/
 secrets/
+/KILLED-CONCEPTS.json

@@ -38,13 +38,20 @@ export function loadConfig(base = root, override = process.env.CONTENTOS_LOCAL) 
     for (const k of ['repo', 'path', 'module']) if (s[k]) s[k] = resolve(base, s[k]);
   }
   for (const k of ['path', 'module']) if (c.queue[k]) c.queue[k] = resolve(base, c.queue[k]);
-  for (const k of ['dataDir', 'denylist', 'hookPlaybook', 'executive', 'artifacts', 'editProjects', 'editCapture']) if (c[k]) c[k] = resolve(base, c[k]);
+  for (const k of ['dataDir', 'denylist', 'hookPlaybook', 'executive', 'artifacts', 'editProjects', 'editCapture', 'hyperframes', 'killedConcepts']) if (c[k]) c[k] = resolve(base, c[k]);
+  const snapshot = join(base,'local','KILLED-CONCEPTS.json');
+  if (!c.killedConcepts && existsSync(join(base,'KILLED-CONCEPTS.json')))
+    c.killedConcepts = join(base,'KILLED-CONCEPTS.json');
+  if (c.killedConceptsSnapshot) c.killedConceptsSnapshot = resolve(base,c.killedConceptsSnapshot);
+  else if (c.killedConcepts || existsSync(snapshot)) c.killedConceptsSnapshot = snapshot;
+  if (c.yieldLedgers) c.yieldLedgers = c.yieldLedgers.map(p => ({...p,path:resolve(base,p.path)}));
   if (c.leadDelivery) for (const key of ['cli', 'database']) c.leadDelivery[key] = resolve(base, c.leadDelivery[key]);
   if (c.watchFolders) {
     c.watchFolders = c.watchFolders.map((p) => resolve(base, p));
     delete c.artifacts;
   }
   c.mediaRoots = c.mediaRoots.map((x) => resolve(base, x));
+  if (c.rivalPools) c.rivalPools = c.rivalPools.map((p) => ({ ...p, path: resolve(base, p.path) }));
   if (c.blockers) {
     c.blockers.path = resolve(base, c.blockers.path);
     c.blockers.packets = (c.blockers.packets ?? []).map((p) => ({ ...p, path: resolve(base, p.path) }));

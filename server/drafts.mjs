@@ -9,9 +9,12 @@ export function drafts({dir,decisions,videos,meta,now=Date.now}) {
   db.exec(`PRAGMA busy_timeout=2000;
     CREATE TABLE IF NOT EXISTS approval_drafts(seq INTEGER, platform TEXT, account TEXT, state TEXT, receipt TEXT, slot INTEGER,
       PRIMARY KEY(seq,platform));
+    CREATE TABLE IF NOT EXISTS approval_consent(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL);
     UPDATE approval_drafts SET state='check' WHERE state='saving';`);
   const rows = db.prepare('SELECT * FROM approval_drafts WHERE seq=?');
   const write = db.prepare('INSERT OR REPLACE INTO approval_drafts VALUES (?,?,?,?,?,?)');
+  const consent = db.prepare('INSERT OR IGNORE INTO approval_consent VALUES (?,?)');
+  const consented = db.prepare('SELECT 1 FROM approval_consent WHERE seq=?');
   const passed = db.prepare("SELECT count(*) AS n FROM approval_drafts WHERE state='scheduled' AND slot<=?");
   let version = 0;
   function save(seq,target,state,id=null,slot=null) {
@@ -78,6 +81,9 @@ export function drafts({dir,decisions,videos,meta,now=Date.now}) {
   function start(item,seq,retry=false,only=null) {
     check(packageReady(item) && !item.blocked,'Review this version again.',409);
     const targets = (item.kind==='video' ? videos.targets(item) : meta.targets(item)).filter(t=>!only || t.platform===only);
+    // An ordinary approval covers accounts connected later. Approve-only never gets here, and a
+    // draft chosen by hand covers only the accounts connected at that moment.
+    if (!retry && !only) consent.run(seq,now());
     version++;
     const old = rows.all(seq);
     const jobs = [];
@@ -94,15 +100,17 @@ export function drafts({dir,decisions,videos,meta,now=Date.now}) {
     }).catch(()=>{ /* interrupted writes remain visibly unconfirmed */ });
   }
   let pending = Promise.resolve();
-  // Connecting an account is the owner's own action. Videos approved while that account was
-  // missing get their non-public draft now. Nothing here can post publicly, and a destination
-  // that already has a receipt for this approval is never sent twice.
+  // Connecting an account is the owner's own action. Videos approved for drafts while that account
+  // was missing get their non-public draft now. Approve-only and posted videos are left alone.
+  // Nothing here can post publicly, and a destination that already has a receipt for this approval
+  // is never sent twice.
   async function connected(channel,platform) {
     const started = [];
     for (const item of (await decisions(true)).items) {
       if (item.kind!=='video' || item.vertical!==channel || item.archived || item.blocked ||
-        item.decision?.action!=='approve' || !packageReady(item)) continue;
+        item.cut?.state==='posted' || item.decision?.action!=='approve' || !packageReady(item)) continue;
       const seq = item.decision.seq;
+      if (!consented.get(seq)) continue;
       if (rows.all(seq).some(r=>r.platform===platform)) continue;
       try { start(item,seq,false,platform); } catch { continue; }
       if (rows.all(seq).some(r=>r.platform===platform)) started.push(item.id);

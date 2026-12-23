@@ -2670,3 +2670,109 @@ test('edit keeps all 400 characters, waits for pickup and binds a pause to the e
   assert.equal((await read()).blocked,true);
   assert.equal(requests.length,1);
 });
+
+// The smallest recording the upload route accepts as real audio.
+function tinyWav() {
+  const h = Buffer.alloc(44 + 3200);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + 3200, 4); h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(16000, 24); h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(3200, 40);
+  return h.toString('base64');
+}
+const TRIM = 'Trim one second off the start.';
+const hearTrim = async ({ startWallMs, endWallMs }) => ({ windowStartMs: startWallMs, windowEndMs: endWallMs, segments: [{ startWallMs, endWallMs: startWallMs + 1000, text: TRIM }] });
+// No open tab reported in, so the recording is saved and waits for Retry.
+const saveOnly = async (c) => {
+  c.state.now = W0 + 60000;
+  const up = await c.post('voice/upload', { projectId: 'clip-one', sessionId: 'tab-gone', mode: 'click', startWallMs: W0 + 50000, endWallMs: W0 + 60000, audio: tinyWav() });
+  assert.deepEqual([up.saved, up.applied, up.reason], [true, false, 'session_expired']);
+  return 'voice/captures/' + up.captureId + '/retry';
+};
+const cutState = async (c) => {
+  const view = await c.get('projects/clip-one');
+  return [view.durationSec, view.timeline.markers.length, view.savedCaptures.length];
+};
+
+test('retrying saved audio applies its edit once, on a double click, a later click and after a restart', async (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), 'retry-once-'));
+  let heard = 0;
+  const capture = async (got) => { heard++; return hearTrim(got); };
+  const c = await desk(t, { capture, dir: home });
+  let next;
+  t.after(async () => {
+    await c.stop();
+    await next?.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const retry = await saveOnly(c);
+  assert.deepEqual(await cutState(c), [8, 0, 1]);
+  const both = await Promise.all([c.post(retry, { projectId: 'clip-one' }), c.post(retry, { projectId: 'clip-one' })]);
+  assert.deepEqual(both.map((r) => [r.applied, r.transcript]), [[true, TRIM], [true, TRIM]]);
+  assert.equal(both[0].jobId, both[1].jobId, 'both clicks report the same job');
+  assert.deepEqual(await cutState(c), [7, 1, 0]);
+  const later = await c.post(retry, { projectId: 'clip-one' });
+  assert.deepEqual([later.ok, later.duplicate, later.applied, later.transcript], [true, true, true, TRIM]);
+  // Sharing an attempt never skips the ownership check.
+  await c.post(retry, { projectId: 'other-video' }, 403);
+  await c.stop();
+  next = await desk(t, { capture, dir: home });
+  next.state.now = W0 + 120000;
+  assert.equal((await next.post(retry, { projectId: 'clip-one' })).duplicate, true);
+  assert.deepEqual(await cutState(next), [7, 1, 0]);
+  assert.equal(heard, 1);
+});
+
+test('a retry whose edit is still being worked out is not started a second time', async (t) => {
+  let release, asked = 0;
+  const gate = new Promise((resolve) => (release = resolve));
+  t.after(() => release());
+  const interpreter = async () => {
+    asked++;
+    await gate;
+    return { notes: [{ lines: [1], atSec: 0, title: 'Take one second off the start', heard: '', ops: [{ ...nulls, op: 'trim_start', sec: 1 }], lead: '' }] };
+  };
+  const c = await desk(t, { capture: hearTrim, interpreter, respondMs: 40 });
+  const retry = await saveOnly(c);
+  const first = await c.post(retry, { projectId: 'clip-one' });
+  assert.equal(first.pending, true, 'the first click was answered before the edit landed');
+  const second = await c.post(retry, { projectId: 'clip-one' });
+  assert.deepEqual([second.pending, second.jobId], [true, first.jobId]);
+  // The other Retry button reads the same saved words.
+  const other = await c.post('autocapture/retry', { projectId: 'clip-one' });
+  assert.equal(other.jobId, first.jobId);
+  release();
+  for (let n = 0; n < 300 && (await c.get('projects/clip-one')).job.state !== 'done'; n++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(await cutState(c), [7, 1, 0]);
+  assert.equal((await c.post(retry, { projectId: 'clip-one' })).duplicate, true);
+  assert.deepEqual(await cutState(c), [7, 1, 0]);
+  assert.equal(asked, 1);
+});
+
+test('retrying audio that was partly applied only finishes the words that were left', async (t) => {
+  const vague = 'cut to motion. We should never do that. It feels sloppy and unhuman.';
+  let busy = true;
+  const prompts = [];
+  const interpreter = async (prompt) => {
+    prompts.push(prompt);
+    if (busy) throw Object.assign(Error('The model took longer than 15 s.'), { busy: true });
+    const trim = JSON.stringify(prompt).includes('Trim one second');
+    return { notes: [{ lines: [1], atSec: 2, title: 'Tighten the middle', heard: '', ops: [], lead: 'Tighten the middle.' },
+      ...(trim ? [{ lines: [2], atSec: 0, title: 'Trim the start', heard: '', ops: [{ ...nulls, op: 'trim_start', sec: 1 }], lead: '' }] : [])] };
+  };
+  const capture = async ({ startWallMs, endWallMs }) => ({ windowStartMs: startWallMs, windowEndMs: endWallMs,
+    segments: [{ startWallMs: W0 + 2000, endWallMs: W0 + 2500, text: vague }, { startWallMs: W0 + 6000, endWallMs: W0 + 6500, text: TRIM }] });
+  const c = await desk(t, { capture, interpreter });
+  await c.watch(0, 7);
+  const up = await c.post('voice/upload', { projectId: 'clip-one', sessionId: 'tab-000001', mode: 'click', startWallMs: W0 + 500, endWallMs: c.state.now, audio: tinyWav() });
+  assert.deepEqual([up.applied, up.modelBusy, up.waitingText], [true, 'The model took longer than 15 s.', vague]);
+  assert.deepEqual(await cutState(c), [7, 1, 1]);
+  busy = false;
+  const retry = 'voice/captures/' + up.captureId + '/retry';
+  const done = await c.post(retry, { projectId: 'clip-one' });
+  assert.deepEqual([done.transcript, done.itemCount, done.items[0].intent], [vague, 1, 'Tighten the middle']);
+  assert.equal(JSON.stringify(prompts.at(-1)).includes('Trim one second'), false);
+  assert.deepEqual(await cutState(c), [7, 2, 0]);
+  assert.equal((await c.post(retry, { projectId: 'clip-one' })).duplicate, true);
+  assert.deepEqual(await cutState(c), [7, 2, 0]);
+});

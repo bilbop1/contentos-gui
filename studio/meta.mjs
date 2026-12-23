@@ -93,7 +93,7 @@ export function metaPanel({ panel, layer, items, toast }) {
             <label>After approval <select class="mg-in" data-mode>
               <option value="draft">Draft / Hold</option><option value="schedule">Auto-schedule</option>
             </select></label>
-            <p>Auto-schedule sets a time at least 15 minutes ahead. Cancel up to a minute before it goes live. Changing this setting turns off posting.</p>
+            <p>Auto-schedule sets a time at least 15 minutes ahead and 3 hours apart from your other scheduled posts. Cancel up to a minute before it goes live. Changing this setting turns off posting.</p>
             ${on ? st.unlocked ? '<button type="button" class="btn" data-mg-act="lock">Stop sending on approval</button>' :
               `<button type="button" class="btn" data-mg-act="unlock">Enable ${st.afterApproval==='schedule'?'auto-scheduling':'drafts'} for ${h(st.page.name)}</button>`:''}
             ${on ? connected() : disconnected()}

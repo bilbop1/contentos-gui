@@ -220,6 +220,32 @@ function tone(i) {
   return t === 'pass' ? icon('check', 'ok') : i.blocked || i.perimeter ? icon('lock') : '';
 }
 // A call card: accent ring and a filled primary button for every open decision.
+function comparison(i) {
+  const proof = i.creativeProof, recipe = proof?.competitor_recipe;
+  if (!recipe) return '';
+  const edge = proof.viral_edge_vs_rival;
+  const details = [
+    ['Source',recipe.source],['Result',recipe.result],['Checked',recipe.checked_at.slice(0,10)],
+    ['What worked',recipe.borrowed_mechanics],['Our changes',recipe.upgrades],
+    ['Rival',edge?.rival_ref],['Opening',edge?.scroll_stop_hook],
+    ['Our advantage',typeof edge === 'string' ? edge : edge?.why_this_beats_rival],['Structure ID',proof.anti_clone_genome_id],
+  ];
+  return '<details class="recipe"><summary>Competitor comparison</summary><dl>' +
+    details.filter(([,value])=>value).map(([name,value])=>'<dt>'+h(name)+'</dt><dd>'+h(value)+'</dd>').join('') + '</dl></details>';
+}
+
+function healthStrip(data) {
+  const rows = data.verticals.filter(v=>v.yieldHealth).map(v=>{
+    const y = v.yieldHealth, low = y.status === 'FACTORY_OVERHAUL_REQUIRED';
+    const detail = y.starts ? y.wins+' of '+y.starts+' passed first try ('+Math.round(y.rate*100)+'%)' : 'No usable attempt log';
+    const final = y.finalWins == null ? '' : ' · '+y.finalWins+' after revisions';
+    const label = low ? 'Review production before starting more' : y.status === 'OK' ? 'OK' : 'Unknown';
+    return '<li class="'+(low?'low':'')+'"><b>'+h(v.label)+'</b> '+h(detail+final)+' · '+label+'</li>';
+  });
+  if (data.concepts?.source === 'unavailable') rows.unshift('<li class="low">Review paused. The retired concepts list could not be checked.</li>');
+  return rows.length ? '<ul class="yield-strip" aria-label="Channel health">'+rows.join('')+'</ul>' : '';
+}
+
 function callCard(i, eager, solo) {
   if (waiting(i)) return `<article class="card sent-card" data-cut="${i.cut.state}" data-id="${h(i.id)}">
     <button class="sent-art" data-open aria-label="${h('Review ' + i.title)}"><img alt="" src="${h(i.poster)}">${stamp(i)}</button>
@@ -232,7 +258,7 @@ function callCard(i, eager, solo) {
     ${poster(i, eager)}
     <div class="body">
       <div class="meta">
-        <h3 class="title">${h(i.title)}</h3>
+        <h3 class="title">${h(i.title)}</h3>${comparison(i)}
         <p class="receipt">${tone(i)}${h(i.receipt ?? '')}</p>
         ${solo && (i.verdict || i.recommendation?.why) ? `<p class="why">${h(i.verdict ?? i.recommendation.why)}</p>` : ''}
       </div>
@@ -270,7 +296,7 @@ function miniCard(i) {
       <span class="countdown"></span>
     </div>
     <div class="meta">
-      <h3 class="title">${h(i.title)}</h3>
+      <h3 class="title">${h(i.title)}</h3>${comparison(i)}
       ${details}
       ${i.archived ? `<p class="receipt">Hidden from your desk</p>${hideAction}` : i.blocked ? checklist(i) + (i.post?.rights?.tone === 'hold' ? '' : publishLink(i)) + clearHold(i) + hideAction : (drafts || `<p class="receipt">${st ? (st.saved ? (st.at ? 'Decided ' + ct(st.at) : 'Decided') : 'Saving in 5s · click Undo') : h(i.receipt ?? '')}</p>`) + doneActions}
     </div>
@@ -362,7 +388,7 @@ function nowView() {
   const cleared = Math.max(0, total - left);
   const pct = total ? Math.round((cleared / total) * 100) : 100;
   const freshPop = Date.now() - S.popAt < 650;
-  const title = left
+  const title = d.concepts?.source === 'unavailable' ? 'Review paused' : left
     ? `<b class="num">${left}</b> ${left === 1 ? 'call left' : 'calls left'}`
     : d.complete
       ? items().some(waiting) ? 'Waiting for new cuts'
@@ -381,6 +407,7 @@ function nowView() {
       <div class="head-l"><h1>${title}</h1>${meter}</div>
       <p class="pointer-hint">Right-click or hold any card for quick actions</p>
     </header>
+    ${healthStrip(d)}
     <p class="nodes-m" aria-label="Workers">${lease()}</p>
     ${S.scope ? '' : `<div class="needs-slot">${needs.bar()}</div>`}
     ${body || `<div class="empty">${icon('grid')}<p>Nothing finished to show yet.</p></div>`}`;
@@ -940,6 +967,7 @@ document.addEventListener('click', (e) => {
   const layout = e.target.closest('[data-layout]');
   if (layout) { S.grid = layout.dataset.layout === 'grid'; return render(); }
   if (e.target.closest('a[href]')) return; // a real link goes where it says
+  if (e.target.closest('.recipe')) return;
   const t = e.target.closest('[data-act],[data-do],[data-open],[data-pal],[data-raw],.card');
   if (!t) return;
   const act = t.dataset.act;

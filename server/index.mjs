@@ -18,6 +18,10 @@ import { createHash } from 'node:crypto';
 import { clean } from './voice.mjs';
 import { packageReady } from './video-proof.mjs';
 import { drafts } from './drafts.mjs';
+import { conceptPolicy, draftConcept } from './concepts.mjs';
+import { channelHealth, proofDiagnostics } from './factory.mjs';
+import { repurposer } from './repurpose.mjs';
+import { outliers } from './outliers.mjs';
 import { inbox } from './inbox.mjs';
 import { SignInIssue } from './connectors/oauth.mjs';
 import { publisher } from './connectors/publish.mjs';
@@ -125,8 +129,8 @@ export function createDesk(
     );
   }
   db.cuts.configure(config.leadDelivery?.database);
-  const cutVersion = index => createHash('sha256').update(JSON.stringify([
-    db.cuts.revision(),index.archived,index.freshness,[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
+  const cutVersion = (index,policy = conceptPolicy(config)) => createHash('sha256').update(JSON.stringify([
+    policy.revision,db.cuts.revision(),index.archived,index.freshness,[...db.archived().entries()].sort((a,b)=>a[0].localeCompare(b[0])),db.channels(),meta.session(),meta.revision(),outbox.version(), index.items.map(i=>[i.id,i.hash,i.master?.hash,i.blocked,i.package?.signature])
   ])).digest('hex');
   async function decisions(refresh = false, includeArchived = false) {
     const row = db.read(),
@@ -135,9 +139,11 @@ export function createDesk(
     const others = await shared(s);
     db.cuts.refresh();
     const local = db.channels().filter(c=>!index.verticals.some(v=>v.id===c.id));
+    const policy = conceptPolicy(config);
     const result = {
       rev: row.rev,
       ...inbox({
+        policy,
         cuts: db.cuts,
         archived: db.archived(), includeArchived,
         index:{...index,verticals:[...index.verticals,...local,...partner.verticals],items:[...index.items,...partner.items]},
@@ -149,7 +155,7 @@ export function createDesk(
         shared: others,
         operator: config.operator.label,
       }),
-      cutVersion: cutVersion(index),
+      cutVersion: cutVersion(index,policy),
     };
     for (const item of result.items) {
       if (item.archived) continue;
@@ -215,6 +221,9 @@ export function createDesk(
   const videos = publisher({ dir:root ?? config.dataDir, now, decisions, events:db.decisions, cuts:db.cuts,
     media:shelf.file, poster:shelf.poster, exported:edit.exported, appsFile:join(root ?? process.cwd(),'local','oauth-apps.json'), ...publishing });
   const outbox = drafts({dir:root ?? config.dataDir,decisions,videos,meta,now});
+  // Local planning files only. Neither of these can reach a connector.
+  const repurpose = repurposer({dir:root ?? config.dataDir,decisions,cuts:db.cuts,events:db.decisions,hyperframes:config.hyperframes,killedConcepts:config.killedConcepts,killedConceptsSnapshot:config.killedConceptsSnapshot,now});
+  const rivals = outliers(config,{now,channels:async()=>[...(await shelf.list()).verticals,...db.channels()]});
   const server = createServer(async (req, res) => {
     const json = (data, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -358,6 +367,14 @@ export function createDesk(
           catch { return json({error:'Private account details were blocked.'},500); }
         }
       }
+      if (kind === 'repurpose') {
+        const read = method === 'GET' || method === 'HEAD';
+        requireValue(path.length === (read ? 2 : 3) && (read || (method === 'POST' && action === 'plan')),'Unknown route.',404);
+        if (read) return json(await repurpose.read(id));
+        requireValue(!viaServe && req.headers['content-type']?.split(';')[0] === 'application/json','Use this computer.',403);
+        const out = await repurpose.plan(id,await body(req));
+        return json(out,out.created ? 201 : 200);
+      }
       if (kind === 'nudge' && path.length === 2) {
         if (method === 'GET' && id === 'status') return json(await nudge.status());
         requireValue(method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/json', 'Use a JSON request.', 400);
@@ -424,7 +441,14 @@ export function createDesk(
       if (method === 'GET' || method === 'HEAD') {
         if (name === 'api/setup/status') return json({ ...await brain.status(), transcriber: await probeTranscriber(config), portable: !!config.watchFolders, folders: config.watchFolders?.length ?? 0 });
         if (name === 'api/config') return json(display(config));
-        if (name === 'api/inbox') return json(await decisions(true, url.searchParams.get('archived') === '1'));
+        if (name === 'api/inbox' || name === 'api/channel-health') {
+          const box = await decisions(true, url.searchParams.get('archived') === '1');
+          await channelHealth(config,box.verticals);
+          const diagnostics = {missingProof:proofDiagnostics(box.items)};
+          if (name === 'api/channel-health') return json({channels:box.verticals,concepts:box.concepts,diagnostics});
+          return json({...box,diagnostics});
+        }
+        if (name === 'api/outliers') return json(await rivals());
         if (name === 'api/blockers') return json(await needs.list());
         if (kind === 'blockers' && id === 'packets' && path.length === 3) return json(await needs.packet(action));
         if (name === 'api/artifacts') {
@@ -450,17 +474,24 @@ export function createDesk(
           });
         }
         if (kind === 'artifacts' && path.length === 3 && ['poster','poster-alt', 'stream'].includes(action)) {
-          // A bookmarked stream can be the first request after a replacement.
-          if (action === 'stream') {
-            const current = await decisions(true);
-            requireValue(current.items.some(i => [i,i.master,i.compare?.media,i.post?.thumbnail,i.post?.avatar,...(i.takes ?? [])]
-              .some(m => m?.hash === id)), 'No such artifact.', 404);
-          }
+          // A bookmarked stream or picture can be the first request after a replacement.
+          const current = await decisions(true);
+          requireValue(current.items.some(i => [i,i.master,i.compare?.media,i.post?.thumbnail,i.post?.avatar,...(i.takes ?? [])]
+            .some(m => m?.hash === id)), 'No such artifact.', 404);
           return await shelf.send(req, res, id, action);
         }
         if (name === 'api/portfolio') return json(await readPortfolio());
         const row = db.read(),
           s = JSON.parse(row.body);
+        // Historical approvals stay in storage. A later retirement also
+        // invalidates the workspace's derived calendar and handoff state.
+        const policy = conceptPolicy(config);
+        for (const d of s.drafts) for (const v of d.variants) {
+          if (v.decision?.status === 'approved' && policy.reason(draftConcept(d,v))) {
+            delete v.decision;
+            v.lane = 'Changes';
+          }
+        }
         if (name === 'api/notes') return json(s.notes ?? []);
         if (name === 'api/rooms') return json((s.rooms ?? []).map(summary));
         if (name === 'api/safe-zones') return json(zones);
@@ -617,6 +648,15 @@ export function createDesk(
         );
       }
       const input = await body(req);
+      if (kind === 'drafts' && ((method === 'POST' && !id) || (method === 'PUT' && id && !action)) && input) {
+        // The legacy workspace stores only its own draft schema. Inspect
+        // incoming concept metadata before that projection can discard it.
+        const policy = conceptPolicy(config);
+        for (const variant of Array.isArray(input.variants) ? input.variants : []) {
+          const reason = policy.reason({...input,id:id ?? input.id,vertical:input.brand,post:variant});
+          requireValue(!reason,reason,409);
+        }
+      }
       if (method === 'POST') {
         requireValue(input && typeof input === 'object', 'Expected input.', 400);
         if (['rooms', 'media', 'drafts'].includes(kind) && ['generate', 'analyze', 'ballot'].includes(action))
@@ -664,7 +704,11 @@ export function createDesk(
           );
         }
         if (kind === 'drafts' && path[3] === 'review' && input?.status === 'approved') {
-          await verifyMedia(JSON.parse(row.body), id, action);
+          const state = JSON.parse(row.body);
+          await verifyMedia(state, id, action);
+          const d = find(state.drafts,id);
+          const reason = conceptPolicy(config).reason(draftConcept(d,d.variants.find(v=>v.platform===action)));
+          requireValue(!reason,reason,409);
         }
         if (name === 'api/backups') return json(await db.backup(rev), 201);
         if (name === 'api/undo') return json(await db.recover(rev));

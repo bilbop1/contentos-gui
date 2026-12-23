@@ -754,12 +754,27 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     return answer(p, capture);
   }
 
+  // One recording, one attempt at a time. A double click, a second tab and the other Retry button
+  // all get the attempt already under way, until its job has finished, so its edits land once.
+  const attempts = new Map(); // recording -> the answer every caller shares
+  const working = new Map(); // recording -> its job, which can outlast that answer
+  function hold(id, result) {
+    attempts.set(id, result);
+    result.catch(() => {}).then(() => working.get(id)).then(() => attempts.delete(id));
+    return result;
+  }
+  const once = (id, attempt) => attempts.get(id) ?? hold(id, attempt());
+
   // The deck gives up after 15 seconds and sends the words elsewhere. So the caller always gets
   // an answer inside the limit: the finished job when it is quick, or "accepted, still working".
-  async function answer(p, capture) {
+  function answer(p, capture) {
     const jobId = 'job-' + now().toString(36) + '-' + randomUUID().slice(0, 6);
     const work = queue(() => runJob(p, capture, jobId));
-    work.catch(() => {});
+    working.set(capture.id, work.catch(() => {}).then(() => { working.delete(capture.id); }));
+    const result = reply(p, capture, jobId, work);
+    return attempts.has(capture.id) ? result : hold(capture.id, result);
+  }
+  async function reply(p, capture, jobId, work) {
     let timer;
     const late = new Promise((resolve) => (timer = setTimeout(() => resolve(null), respondWithinMs)));
     const done = await Promise.race([work, late]);
@@ -1147,6 +1162,9 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
         ...captureUrls(row.id, row.projectId),
       };
     }
+    return once(row.id, () => applyUpload(input, row, bytes));
+  }
+  async function applyUpload(input, row, bytes) {
     const at = now();
     const a = row.windowStartMs ?? at - (row.durationMs || 5000);
     const b = row.windowEndMs ?? at;
@@ -1187,9 +1205,23 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     return autocapture({ ...input, projectId: row.projectId, mode }, got, samples, row);
   }
   async function retrySavedAudio(captureId, projectId) {
+    const { id } = await findOwnedCapture(captureId, projectId);
+    return once(id, () => applySavedAudio(captureId, projectId));
+  }
+  async function applySavedAudio(captureId, projectId) {
+    // Read again now that this attempt holds the recording. An earlier one may have just finished.
     const row = await findOwnedCapture(captureId, projectId);
     const absAudio = capturePath(row);
     requireValue(absAudio && existsSync(absAudio), 'The saved audio file is missing.', 404);
+    const saved = { status: 'transcribed', captureId: row.id, projectId: row.projectId, audioFile: row.audioFile, ...captureUrls(row.id, row.projectId) };
+    if (row.applied || row.recorded)
+      return { ok: true, saved: true, duplicate: true, applied: !!row.applied, recorded: !!row.recorded, jobId: row.jobId, transcript: row.text, ...saved };
+    // Already heard and lined up. Some of it may be applied, so only the words still left go in.
+    if (Array.isArray(row.lines) && row.lines.length) {
+      const p = await project(row.projectId);
+      requireValue(!row.hash || row.hash === p.hash, 'This cut changed. Reopen it before adding notes.', 409);
+      return { ...await answer(p, row), transcript: row.text, ...saved };
+    }
     const bytes = await readFile(absAudio);
     await keepCapture({ ...row, status: 'transcribing', error: null });
     const at = now();
@@ -1247,9 +1279,13 @@ export function editStudio({ config, dir, now = Date.now, observe, receiveLead, 
     requireValue(saved, 'There are no saved notes waiting.', 404);
     if (saved.reason === 'playback' || input.captureId)
       requireValue(input.captureId === saved.id, 'That recording changed. Check it again.', 409);
-    // Notes that were already lined up with the video go straight back to the model.
-    if (Array.isArray(saved.lines) && saved.lines.length) return answer(await project(saved.projectId ?? id), saved);
-    return useCapture({ ...saved, projectId: id ?? saved.projectId });
+    return once(saved.id, async () => {
+      const fresh = await waiting(id);
+      requireValue(fresh?.id === saved.id, 'That recording changed. Check it again.', 409);
+      // Notes that were already lined up with the video go straight back to the model.
+      if (Array.isArray(fresh.lines) && fresh.lines.length) return answer(await project(fresh.projectId ?? id), fresh);
+      return useCapture({ ...fresh, projectId: id ?? fresh.projectId });
+    });
   }
 
   // ---------- export ----------

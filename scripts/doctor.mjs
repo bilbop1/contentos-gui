@@ -61,5 +61,14 @@ if (isMain(import.meta.url)) {
     for (const row of box.freshness) console.log('Withheld', row.id, row.reason);
     console.log('Cut freshness checks flagged', box.freshness.length);
     if (box.freshness.length) process.exitCode = 1;
+    if (box.concepts) {
+      console.log('Retired concepts list',box.concepts.source,'withheld',box.concepts.withheld.length);
+      if (box.concepts.source === 'unavailable') process.exitCode = 1;
+    }
+    for (const gap of box.diagnostics?.missingProof ?? []) console.log('Missing comparison details',gap.id,gap.missing.join(', '));
+    for (const c of box.verticals ?? []) if (c.yieldHealth) {
+      const y = c.yieldHealth;
+      console.log('First attempts',c.id,y.status,y.starts ? y.wins+'/'+y.starts : 'No usable results');
+    }
   } catch { console.log('Cut freshness could not be checked.'); }
 }

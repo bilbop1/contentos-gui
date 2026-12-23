@@ -60,6 +60,7 @@ function setup(t) {
     state.calls.push({url,args});
     assert.equal(args.redirect,'error');
     const json=data=>Response.json(data);
+    state.onCall?.(url,args);
     if(url.includes('/token') || url.includes('/access_token')) return json({[credentialFields.access]:auth,expires_in:3600});
     if(url.includes('/channels?'))return json({items:[{id:state.account,snippet:{title:'River TV'}}]});
     if(url.includes('/me/accounts'))return json({data:[{id:'123',[credentialFields.access]:auth}]});
@@ -84,6 +85,7 @@ function setup(t) {
   const cuts={
     record:(item,state)=>{ if (state === 'posted') item.posted=true; },
     blocked:(id,digest)=>id===item.id && state.blocked===digest,
+    superseded:({id,hash:digest})=>id===item.id && state.superseded===digest,
   };
   const options={dir,cuts,now:()=>state.now,decisions:async()=>({items:[item],verticals:[{id:'a',label:'River TV'},{id:'b',label:'Slate'}]}),
     events:()=>[event],media:async digest=>digest===hash(thumb)?{file:thumbFile,type:'image/jpeg'}:({file:digest === state.masterHash ? state.masterFile : file,type:'video/mp4'}),transport,apps:{youtube:app,facebook:app,tiktok:app}};
@@ -464,4 +466,48 @@ test('cancelling while the last public confirmation is pending prevents the send
   final.resolve({confirmToken:nonce()});
   await pending;
   assert.equal(sent,0);
+});
+
+test('a cut replaced while the platform opens the upload never sends a byte',async t=>{
+  // The call that opens each upload, and the calls that would carry the video itself.
+  const opens={youtube:u=>u.includes('uploadType=resumable'),facebook:(u,a)=>a.body?.get?.('upload_phase')==='start',tiktok:u=>u.includes('/inbox/video/init/')};
+  const carries=c=>c.args.method==='PUT' || c.args.body?.get?.('upload_phase')==='transfer';
+  for(const platform of ['youtube','facebook','tiktok']) for(const replaced of [true,false]) {
+    const s=setup(t), base=await s.connect(platform);
+    const {confirmToken}=await s.send('publish/check',base);
+    let opened=0;
+    s.onCall=(url,args)=>{ if(opens[platform](url,args)) { opened++; if(replaced) s.superseded=s.item.hash; } };
+    const send=s.send('publish/confirm',{...base,confirmToken,consent:true});
+    if(replaced) await assert.rejects(send,{status:409}); else assert.equal((await send).state,'accepted');
+    assert.equal(opened,1,platform);
+    assert.equal(s.calls.filter(carries).length,replaced ? 0 : 1,platform);
+    // Nothing left this computer, so the attempt is a plain failure and not an unknown outcome.
+    assert.equal((await s.status()).uploads[0].state,replaced ? 'failed' : 'accepted',platform);
+  }
+});
+
+test('a replaced cut is refused before the unfinished-draft exception is considered',async t=>{
+  const s=setup(t), base=await s.connect('youtube');
+  s.item.package.ready=false;s.item.package.missing=['Voice'];
+  s.item.cut={state:'working',seq:4};s.item.rev=2;
+  const input={...base,overrideIncomplete:true,visibility:'private',sha256:s.item.hash,packageSignature:s.item.package.signature,missing:['Voice']};
+  assert.ok((await s.send('publish/check',input)).confirmToken,'control: the current cut can still be saved as a private draft');
+  s.superseded=s.item.hash;
+  await assert.rejects(s.send('publish/check',input),{status:409,message:'Cut replaced.'});
+  assert.equal(s.calls.length,0);
+});
+
+test('the ledger knows a replaced cut from the current one and from another item',()=>{
+  const {cutLedger}=require('../server/cuts.mjs');
+  const db=new DatabaseSync(':memory:');
+  try {
+    const cuts=cutLedger(db), one={id:'a.film',hash:'1'.repeat(64)}, two={id:'a.film',hash:'2'.repeat(64)};
+    assert.equal(cuts.superseded(one),false,'an unregistered cut is not a replaced one');
+    cuts.registerCut(one);
+    assert.equal(cuts.superseded(one),false);
+    cuts.registerCut(two);
+    assert.equal(cuts.superseded(one),true);
+    assert.equal(cuts.superseded(two),false);
+    assert.equal(cuts.superseded({id:'b.film',hash:one.hash}),false);
+  } finally {db.close();}
 });

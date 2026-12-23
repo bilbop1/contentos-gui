@@ -3,6 +3,8 @@ import { basename, dirname, extname, join, relative, isAbsolute } from 'node:pat
 import { createHash } from 'node:crypto';
 import { clean } from './voice.mjs';
 import { videoEvidence, packageReady } from './video-proof.mjs';
+import { rememberConcept } from './concepts.mjs';
+import { creativeProof } from './factory.mjs';
 import { isDeprecated } from './passes.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -88,6 +90,13 @@ export async function packageFor(it,item,files,receiptRoot) {
     ? proof.blockingIssues.map(text).filter(Boolean) : [];
   const fingerprint = p.sha256 ?? p.mediaSha256;
   const matches = fingerprint === media.hash && (p.mediaSha256 == null || p.mediaSha256 === media.hash);
+  rememberConcept(item,it,it.package,p,{slug:stem});
+  if (matches) {
+    const record = creativeProof(p,media.hash) ?? creativeProof(p.metadata,media.hash) ??
+      (it.expectedHash === item.hash && (!item.master || it.master?.expectedHash === media.hash)
+        ? creativeProof(it,media.hash) ?? creativeProof(it.metadata,media.hash) : null);
+    if (record) item.creativeProof = record;
+  }
   if (video && fingerprint && !matches)
     Object.defineProperty(item,'_mismatchedPackage',{value:true});
   need(!p.invalid && matches,'Match the package to this file');

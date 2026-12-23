@@ -40,7 +40,8 @@ function setup(t, items) {
     revision: () => 0,
   };
   const meta = { targets: () => [], commentStatus: () => undefined, publishState: () => undefined };
-  const outbox = drafts({ dir, decisions: async () => ({ items }), videos, meta });
+  const open = () => drafts({ dir, decisions: async () => ({ items }), videos, meta });
+  let outbox = open();
   t.after(async () => {
     await outbox.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -52,7 +53,11 @@ function setup(t, items) {
     }
     assert.fail('Drafts never settled');
   };
-  return { outbox, sent, accounts, settle };
+  const restart = async () => {
+    await outbox.close();
+    outbox = open();
+  };
+  return { get outbox() { return outbox; }, sent, accounts, settle, restart };
 }
 
 test('connecting an account saves one private draft for each video approved while it was missing', async (t) => {
@@ -72,6 +77,12 @@ test('connecting an account saves one private draft for each video approved whil
   // Approved with nothing connected: the card waits and nothing is sent.
   s.outbox.start(items[0], 7);
   s.outbox.start(items[1], 8);
+  // These were approved the same way, so only their own state keeps them out below.
+  const [blocked, hidden, elsewhere] = ['blocked', 'hidden', 'elsewhere'].map((id) => items.find((i) => i.id === id));
+  const reason = blocked.blocked;
+  delete blocked.blocked;
+  for (const item of [blocked, hidden, elsewhere]) s.outbox.start(item, item.decision.seq);
+  blocked.blocked = reason;
   await s.settle();
   assert.equal(s.outbox.describe(items[0])[0].state, 'waiting');
   assert.deepEqual(await s.outbox.connected('harbor', 'youtube'), [], 'nothing to do before an account exists');
@@ -117,4 +128,36 @@ test('a draft that failed is not retried by a reconnect', async (t) => {
   assert.deepEqual(await s.outbox.connected('harbor', 'youtube'), []);
   await s.settle();
   assert.equal(s.sent.length, 1, 'the owner retries a checked or failed draft by hand');
+});
+
+test('connecting an account never uploads a video that was approved without sending', async (t) => {
+  const items = [video('sent', 7), video('approve-only', 8)];
+  const s = setup(t, items);
+  // Only the ordinary approval starts drafts. Approve-only saves the decision and nothing else.
+  s.outbox.start(items[0], 7);
+  await s.restart();
+  s.accounts.set('harbor/youtube', 'harbor-channel');
+  assert.deepEqual(await s.outbox.connected('harbor', 'youtube'), ['sent'], 'control: the ordinary approval still gets its draft, even after a restart');
+  await s.settle();
+  assert.deepEqual(s.sent.map((x) => x.item), ['sent']);
+
+  // One draft chosen by hand is not permission for every account connected later.
+  s.outbox.start(items[1], 8, true);
+  await s.settle();
+  assert.deepEqual(s.sent.map((x) => [x.item, x.platform]), [['sent', 'youtube'], ['approve-only', 'youtube']]);
+  s.accounts.set('harbor/tiktok', 'harbor-inbox');
+  assert.deepEqual(await s.outbox.connected('harbor', 'tiktok'), ['sent']);
+  await s.settle();
+  assert.equal(s.sent.some((x) => x.item === 'approve-only' && x.platform === 'tiktok'), false);
+});
+
+test('connecting an account never drafts a video that is already posted', async (t) => {
+  const items = [video('posted', 7), video('waiting', 8, { cut: { state: 'approved' } })];
+  const s = setup(t, items);
+  for (const item of items) s.outbox.start(item, item.decision.seq);
+  items[0].cut = { state: 'posted' };
+  s.accounts.set('harbor/youtube', 'harbor-channel');
+  assert.deepEqual(await s.outbox.connected('harbor', 'youtube'), ['waiting']);
+  await s.settle();
+  assert.deepEqual(s.sent.map((x) => x.item), ['waiting']);
 });

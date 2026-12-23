@@ -570,10 +570,13 @@ export function metaConnector({
     if (!['draft','schedule'].includes(target.mode) || !target.enabled || item.plan!==session() || target.mode!==preference()) return {state:'locked'};
     let slot=null;
     if (target.mode==='schedule') {
-      const step=15*60000;
-      slot=Math.ceil((now()+step)/60000)*60000;
-      const occupied=db.prepare("SELECT scheduled FROM meta_publish WHERE page=? AND state!='cancelled' AND scheduled IS NOT NULL").all(target.account);
-      while (occupied.some(r=>Math.abs(r.scheduled-slot)<step)) slot+=step;
+      // At least 15 minutes of notice to cancel, and three hours between posts on one Page.
+      const minute=60000, notice=15*minute, gap=180*minute;
+      const whole=t=>Math.ceil(t/minute)*minute;
+      slot=whole(now()+notice);
+      const occupied=db.prepare("SELECT scheduled FROM meta_publish WHERE page=? AND state!='cancelled' AND scheduled IS NOT NULL ORDER BY scheduled").all(target.account);
+      // Earliest first, so one pass finds the first opening with room on both sides.
+      for (const r of occupied) if (Math.abs(r.scheduled-slot)<gap) slot=whole(r.scheduled+gap);
     }
     const [out] = await publish({item:item.id,mode:'live',scheduleAt:slot,idempotencyKey:sha(item.hash+target.account)},
       {...target,seq:item.decision.seq,plan:item.plan});

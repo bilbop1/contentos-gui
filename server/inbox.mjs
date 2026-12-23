@@ -1,3 +1,4 @@
+import { draftConcept } from './concepts.mjs';
 import { applyPackage } from './package.mjs';
 import { pipeline } from './model.mjs';
 import { formats } from '../studio/rules.mjs';
@@ -34,7 +35,7 @@ function poster(s, m) {
   return m.strip ? '/api/thumb/' + m.id + '/0' : null;
 }
 
-export function inbox({ index, state, events, cuts, archived = null, includeArchived = false, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
+export function inbox({ index, policy, state, events, cuts, archived = null, includeArchived = false, now = Date.now(), collisionMinutes = 30, shared = [], operator, timeZone = 'America/Chicago' }) {
   const {day,label,ct} = calendarFormat(timeZone);
   const decided = decisionsFor(events);
   const verticals = new Map(index.verticals.map((v) => [v.id, { ...v, owner: 0, total: 0 }]));
@@ -72,7 +73,18 @@ export function inbox({ index, state, events, cuts, archived = null, includeArch
     }
     return ids.some((cid) => archived.has(cid));
   }
-  function add(item) {
+  const withheld = [];
+  function add(item, original = item) {
+    // Check before decorate() can append even a single ready event.
+    const reason = policy?.reason(original);
+    if (reason) {
+      const code = policy.source === 'unavailable' ? 'REGISTRY_UNAVAILABLE' : 'KILLED_CONCEPT_RESURFACED';
+      withheld.push({id:item.id,code});
+      hidden.push({id:item.id,vertical:item.vertical,hash:item.hash,title:item.title,kind:'notice',
+        archived:true,owner:false,readyForOwner:false,blocked:reason,receipt:reason,conceptBlock:code,
+        lifecycle:code === 'REGISTRY_UNAVAILABLE' ? 'unverified' : 'retired'});
+      return;
+    }
     const d =
       decided.get(item.id) ??
       (item._legacyIds ?? [])
@@ -111,7 +123,7 @@ export function inbox({ index, state, events, cuts, archived = null, includeArch
         _legacyIds: { value: it._legacyIds ?? [] },
       });
     }
-    add(copy);
+    add(copy,it);
   }
 
   // Same-handle clashes across brands and teasers before their master are owner calls.
@@ -130,6 +142,7 @@ export function inbox({ index, state, events, cuts, archived = null, includeArch
     );
     const crossBrand = others.some((o) => o.brand !== r.brand);
     const m = media.get(r.media);
+    const draft = state.drafts.find(d=>d.id===r.id);
     add({
       id: 'clash.' + r.id + '.' + r.platform,
       vertical: r.brand,
@@ -169,7 +182,7 @@ export function inbox({ index, state, events, cuts, archived = null, includeArch
       ifSkipped: 'Both stay where they are and land on top of each other.',
       modes: ['cut'],
       markers: [],
-    });
+    }, draftConcept(draft,draft.variants.find(v=>v.platform===r.platform)));
   }
 
   // Week only exists once something is dated.
@@ -251,6 +264,7 @@ export function inbox({ index, state, events, cuts, archived = null, includeArch
     agents,
     owner: items.filter((i) => i.owner && !i.decision && !i.archived).length,
     archivedCount:hidden.length,
+    concepts:{source:policy?.source ?? 'unconfigured',withheld},
     freshness:index.freshness ?? [],
     complete: index.available,
     week: {

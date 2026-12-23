@@ -82,3 +82,33 @@ Official Graph API publishing for one Facebook Page. Disconnected by default and
 POST /rooms with brand, maker, element (title, hook, thumbnail or cut), candidate and opponents (array of {name,value}, strongest first). Supply card text or local media IDs for both sides. Use previous and a changed candidate to retest. GET /rooms returns summaries.
 
 POST /rooms/ID/ballot with judge to begin or resume. Present only the returned choices as A and B. Media URLs expire when that ballot advances. Submit session, ticket, pick (A, B or neither) and reason to the same endpoint until done. A strict win requires both orders. Passing requires every started pair complete, at least 60% strict wins and a strict majority against the first rival. Three non-improving retests end the chain. Judges are self-identified.
+
+- GET /api/repurpose/{id} answers { item, hash, eligible, reason, kit, current } for one desk item. kit is the saved plan or null, and current is false when the item has changed since. POST /api/repurpose/{id}/plan takes the exact hash and optional slots { interrupt, payoff, cta } of up to 200 characters, on this computer only. It writes repurpose/{id}.{first 16 of hash}/repurpose-kit.json under the data folder and answers 201 { ok, created: true, kit }, or 200 with the same kit when nothing changed. Lines left out of slots keep their saved text. It plans
+  four formats (instagram_reels_9x16, youtube_shorts_9x16, tiktok_9x16, x_native_clip) with estimated safe zones and length ceilings, timed hook slots, a HyperFrames template name with flat props, and a seven-day checklist to work through by hand. Nothing is rendered, uploaded or scheduled. A file that was ever sent back, on any item and as either the review file or the upload original, is refused with 409, as is anything unfinished. Asking for a sent-back item also removes a kit saved earlier; a kit nobody asks about again stays on disk, so other tools must
+  read it through this address. Set hyperframes in the local overlay to a HyperFrames project folder. render.status is ready only when compositions/{template}.html exists there, otherwise template_missing or not_set_up.
+- GET /api/outliers reads the rival list of every connected channel and answers { asOf, timeZone, maxAgeDays, summary, channels }. Each channel carries status (fresh, stale, undated, empty, missing or unreadable), needsRefresh, note, ageDays, rivals, freshRivals, metric, archetypes and top. A list is stale when its newest rival is more than seven days old; the file's own date counts only when no rival has one. Lists are found beside each source as rival-pool.json, benchmark.json or benchmarks.json, in the folder itself or in data, contentos, benchmarks or research.
+  Name another file with rivalPools [{ id, path }] in the local overlay. Rows sit under rivals, outliers, winners or videos and may carry post or title, page or channel, format, logged_at, post_url and one of multiple, views, shares or reactions. Nothing is fetched.
+
+## Retired concepts and channel health
+
+The private overlay can set `killedConcepts` to a version 1 JSON registry. A portable installation can place that file at the workspace root as `KILLED-CONCEPTS.json` or put a private copy in `local/KILLED-CONCEPTS.json`. Set `killedConceptsSnapshot` to choose a different fallback. Refresh that copy when the policy changes. Never commit operator policies.
+
+A registry has a nonempty `killed_concepts` array. Each rule has an `id`, a channel `scope` (default `global`) and at least one exact `banned_ids` entry or case-insensitive regular expression in `banned_patterns`. The desk also checks the concept ID. For example, this fictional rule retires a map design in one channel.
+
+~~~json
+{"schema_version":1,"killed_concepts":[{"id":"cold-map","scope":"harbor","banned_ids":["map-2"],"banned_patterns":["frozen atlas"]}]}
+~~~
+
+Only absence permits a fallback. Unreadable or invalid configured rules suspend review. An installation without either file reports `unconfigured`. Retirements precede automatic Ready events, owner decisions and linked media access. They preserve historical decisions. Use GET /api/inbox?archived=1 to inspect withheld entries. A retired item has no active media link. Its old approval URL returns 404 and a stale cut transition returns 409.
+
+GET /api/channel-health reports `channels`, `concepts` and `diagnostics.missingProof`. The same information appears in GET /api/inbox under `verticals`, `concepts` and `diagnostics`. No diagnostic makes a post publishable or schedules work.
+
+For optional local yield data set `yieldLedgers` to an array such as `[{"id":"harbor","path":"local/attempts.jsonl"}]`. Otherwise the desk checks each configured channel root, then its data and contentos folders for yield_ledger.json, yield-ledger.json, their JSONL equivalents, attempts.jsonl, attempt_log.jsonl, attempts.json or attempt_log.json. The first file wins. Files are capped at 4 MiB. Write one row per start, oldest first, as JSON lines, an array, or an object with an attempts array. Include unfinished, failed and crashed starts. Example rows follow.
+
+~~~json
+{"attempts":[{"outcome":"win"},{"status":"crashed"},{"passed":true,"retry":true},{"passed":false}]}
+~~~
+
+The last 12 starts count, including a partial window. Mark every retry with `retry:true` or a per-piece `attempt_number` above 1. A win needs a positive recorded result. A missing result contributes zero wins. The example reports 1 of 4, rate 0.25. Below one third, yieldHealth.status is FACTORY_OVERHAUL_REQUIRED. Exactly one third qualifies as OK. Missing optional logs omit the field. Invalid logs and empty windows report UNKNOWN. The rate reflects only recorded starts.
+
+For individual starts, first_attempt_passed is a strict boolean. False remains a loss even when a later retry passes. A batch ledger can instead provide runs with batch_date, planned, first_attempt_ready and optional final_ready. The desk sums counts over the latest window_runs batches (default three). It reports finalWins and finalRate separately. It never credits a later recovery as a first-pass win. A channel can use a different production threshold. These diagnostics leave its controls alone.

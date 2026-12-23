@@ -8,7 +8,8 @@ function result(id) {
 }
 const headers = { 'Content-Type':'application/json' };
 
-export async function uploadVideo({ platform, access, file, title, caption, account, mode, draftPrivacy = 'private', request, sending, thumbnail, tags, categoryId, madeForKids }) {
+// ready() rechecks the cut before each part of the video leaves. sending() also marks the point of no return.
+export async function uploadVideo({ platform, access, file, title, caption, account, mode, draftPrivacy = 'private', request, ready, sending, thumbnail, tags, categoryId, madeForKids }) {
   const blob = await openAsBlob(file, { type:'video/mp4' }), size = blob.size;
   const auth = bearer(access);
   const call = (url,init) => request(platform,url,init);
@@ -47,6 +48,7 @@ export async function uploadVideo({ platform, access, file, title, caption, acco
     while (offset < size) {
       const end = Number(pos.end_offset);
       check(Number(pos.start_offset) === offset && Number.isSafeInteger(end) && end > offset && end <= size,'The video upload stopped early.',502);
+      ready();
       pos = await phase('transfer',{upload_session_id,start_offset:offset,video_file_chunk:blob.slice(offset,end)});
       offset = end;
     }
@@ -69,6 +71,7 @@ export async function uploadVideo({ platform, access, file, title, caption, acco
   for (let n=0;n<count;n++) {
     const start = n*chunk, end = n === count-1 ? size : start+chunk;
     if (end === size) sending();
+    else ready();
     await call(url.href,{method:'PUT',body:blob.slice(start,end),headers:{'Content-Type':'video/mp4','Content-Range':`bytes ${start}-${end-1}/${size}`}});
   }
   return receipt;

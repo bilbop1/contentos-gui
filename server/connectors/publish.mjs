@@ -107,6 +107,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
     }
     const cutRevision = cuts?.revision?.();
     const checkCut = digest => {
+      check(!cuts?.superseded?.(item), 'Cut replaced.',409);
       if (override) {
         check(cutRevision === cuts?.revision?.(), 'The cut changed. Check it again.',409);
         if (['working','fixing','queued','awaiting_pickup','paused','done'].includes(item.cut?.state)) return;
@@ -210,6 +211,7 @@ export function publisher({ dir, cuts, decisions, events, media, exported, poste
       const access = await client.verified(platform,channel,account);
       verify();
       const result = await uploadVideo({platform,account,access,file:snapshot,title,caption,tags,categoryId,madeForKids,mode,draftPrivacy:override ? visibility : input.draftPrivacy,thumbnail,request:client.request,
+        ready:verify,
         sending() {
           verify();
           check(db.prepare("UPDATE publish_jobs SET state='publishing' WHERE id=? AND state='starting'").run(id).changes === 1,'Already sent.',409);

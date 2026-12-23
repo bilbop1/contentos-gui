@@ -55,9 +55,9 @@ For these non-video posts only, a lead records `pass` or `win` after comparing t
 
 The Desk and Watch wait five seconds. Undo cancels before saving. The decision includes the visible media hash and `packageHash` from `item.package.signature`. A changed package returns 409. Only a saved, matching approval starts work. A refresh, a reconnection and a restart cannot send old approvals. Use Retry on a waiting or failed decision. If a transfer may already have succeeded, check the platform before taking further action.
 
-On approval, YouTube receives a Private video, Facebook Video receives an unpublished draft and TikTok receives an inbox upload. To choose one destination, approve without sending in Publish, then select a draft. YouTube starts on Unlisted and also offers Private. A public upload is separate and needs three confirmations on the same approved cut and account. Existing drafts never become public through this action.
+On approval, YouTube receives a Private video, Facebook Video receives an unpublished draft and TikTok receives an inbox upload. To choose one destination, approve without sending in Publish, then select a draft. Connecting an account later saves the waiting drafts from ordinary approvals only. It never sends a video approved without sending or one that is already posted. YouTube starts on Unlisted and also offers Private. A public upload is separate and needs three confirmations on the same approved cut and account. Existing drafts never become public through this action.
 
-For Page photos and text, choose the approval setting in Accounts and enable it for the connected Page. Draft / Hold is selected by default. Auto-schedule reserves a slot at least 15 minutes ahead and spaces posts by 15 minutes. Cancel up to one minute before the slot. Draft / Hold saves an unpublished draft. Both choices persist across restarts. Changing the mode or disconnecting clears the opt-in. Immediate public posting always requires three confirmations.
+For Page photos and text, choose the approval setting in Accounts and enable it for the connected Page. Draft / Hold is selected by default. Auto-schedule reserves a slot at least 15 minutes ahead and spaces posts at least 3 hours apart. Cancel up to one minute before the slot. Draft / Hold saves an unpublished draft. Both choices persist across restarts. Changing the mode or disconnecting clears the opt-in. Immediate public posting always requires three confirmations.
 
 ## Saving an unfinished video
 
@@ -66,3 +66,26 @@ From Publish on the host computer, choose Unlisted or Private and use **Post Unl
 The client requests a single-use confirmation from `POST /api/publish/check` with `overrideIncomplete: true`, `visibility`, `sha256`, `packageSignature` and the exact `missing` list alongside the video and destination. It sends the same fields with `consent: true` and `confirmToken` to `POST /api/publish`. The private `draft_overrides` table records the owner confirmation and skipped checks against the upload job. This leaves the review decision and evidence untouched.
 
 Provider references include the [Meta v25 Page API](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/page.py), [photo options](https://github.com/facebook/facebook-python-business-sdk/blob/25.0.0/facebook_business/adobjects/photo.py), [YouTube video fields](https://developers.google.com/youtube/v3/docs/videos) and [thumbnail upload](https://developers.google.com/youtube/v3/docs/thumbnails/set).
+
+## Optional creative comparison
+
+Include these fields in a package bound to the exact media hash.
+
+~~~json
+{
+  "competitor_recipe": {
+    "verified": true,
+    "source": "Harbor Birds, Crossing the bay",
+    "checked_at": "2026-01-04T15:00:00Z",
+    "result": "85,000 views",
+    "borrowed_mechanics": "Open at water level",
+    "upgrades": "Hold one unbroken view through the full crossing"
+  },
+  "viral_edge_vs_rival": "The finish line stays visible during the entire chase",
+  "anti_clone_genome_id": "crossing-04"
+}
+~~~
+
+The card displays the producer's recorded comparison in creativeProof. It does not fetch a rival, independently verify views, compute structural uniqueness or replace blind review. Missing fields appear in doctor and channel diagnostics. The desk omits stale receipts, unverified recipes and private fields. The comparison cannot grant approval or remove a hold.
+
+A producer can instead supply a passing checks.competitor_recipe_and_gravity record with source_url, observed_date, views, borrowed_mechanics and upgrades in competitor_recipe. Structured viral_edge_vs_rival records carry rival_ref, why_this_beats_rival and scroll_stop_hook. A genome_sha256 can supply the structure ID. A contradictory check suppresses the comparison.

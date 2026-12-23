@@ -5933,3 +5933,12 @@ html:not(.reminders-on) [data-reminder-preview] { display: none; }
 
 .archive-row { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem; border-bottom:1px solid currentColor; }
 .archive-row p { font-size:.85rem; opacity:.8; margin:.3rem 0 0; }
+
+.yield-strip { display:flex; flex-wrap:wrap; gap:8px; padding:0; list-style:none; font-size:13px }
+.yield-strip li { padding:8px 12px; border:1px solid var(--line); border-radius:8px }
+.yield-strip li.low { border-color:#be8139; background:rgba(206,127,20,.11) }
+.recipe { text-align:left; font-size:13px; line-height:1.4; overflow-wrap:anywhere; width:100% }
+.recipe summary { padding:8px 0; cursor:pointer; font-weight:600 }
+.recipe dl { margin:0; max-height:16em; overflow:auto }
+.recipe dt { font-weight:600 }
+.recipe dd { margin:0 0 8px }

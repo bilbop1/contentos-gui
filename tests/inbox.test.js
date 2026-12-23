@@ -231,9 +231,18 @@ test('studio landing has no form fields, delays each decision and U cancels with
   const { JSDOM } = require('jsdom');
   const f = fixture(t);
   const issue = 'The second scene cuts off early.';
+  const digest = require('node:crypto').createHash('sha256').update(svg).digest('hex');
+  fs.writeFileSync(join(f.dir,'finished','card.package.json'),JSON.stringify({
+    sha256:digest,readyForOwner:true,blindCouncilVerdict:'pass',viral_edge_vs_rival:'Keep the bridge in view',
+    anti_clone_genome_id:'river-04',competitor_recipe:{source:'Day at the harbor',verified:true,result:'3200 views',
+      checked_at:'2025-01-03',borrowed_mechanics:'Start in the boat',upgrades:'Keep the entire launch'}}));
+  fs.writeFileSync(join(f.dir,'attempts.jsonl'),'{"passed":false}');
   fs.writeFileSync(join(f.dir,'finished','take-one.BLIND-COUNCIL-VERDICT.json'),JSON.stringify({
     sha256:require('../server/connectors/oauth.mjs').hash(fs.readFileSync(f.files.clip)),blockingIssues:[issue]}));
-  const c = await desk(t, f.adapter);
+  const c = await desk(t, f.adapter,{prepare(dir){
+    fs.mkdirSync(join(dir,'local'));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({yieldLedgers:[{id:'second',path:join(f.dir,'attempts.jsonl')}]}));
+  }});
   const html = (await (await fetch(c.url + '/')).text()).replace('<html lang="en">', '<html lang="en" data-delay="120">');
   const win = new JSDOM(html, { url: c.url, pretendToBeVisual: true }).window;
   const calls = [];
@@ -261,6 +270,13 @@ test('studio landing has no form fields, delays each decision and U cancels with
   await import(pathToFileURL(join(__dirname, '../studio/main.mjs')).href + '?landing=' + Math.random());
   await wait(() => doc.querySelectorAll('.card[data-id]').length === 3);
   assert.equal(doc.querySelectorAll('input, textarea, select, form').length, 0);
+  assert.match(doc.querySelector('.yield-strip .low').textContent,/0 of 1 passed first try/);
+  const recipe = doc.querySelector('.recipe');
+  recipe.querySelector('summary').click();
+  assert.ok(recipe.open);
+  assert.match(recipe.textContent,/Keep the bridge in view/);
+  assert.match(recipe.textContent,/river-04/);
+  recipe.querySelector('summary').click();
   assert.ok([...doc.querySelectorAll('.card img.fg')].every((img) => img.getAttribute('src').startsWith('/api/artifacts/')));
   // Calls come first and agent-owned work sits in its own quiet zone below them.
   assert.deepEqual([...doc.querySelectorAll('.z-needs .lane')].map((l) => l.dataset.lane), ['second']);
@@ -1358,4 +1374,69 @@ test('approved items automatically hide from main panel into collapsed Decided d
   const card = after.items.find((i) => i.id === 'second.card');
   assert.equal(card.decision?.action, 'approve');
   assert.equal(card.owner, false);
+});
+
+test('a retirement cuts off approval, edit media and new ready events without touching other channels',async t=>{
+  const f=fixture(t);
+  const c=await desk(t,f.adapter);
+  const first=await c.get('inbox');
+  const card=first.items.find(i=>i.id==='second.card');
+  const video=first.items.find(i=>i.id==='first.scene');
+  assert.equal(card.owner,true);
+  const rules=join(f.dir,'rules.json');
+  const registry=rows=>fs.writeFileSync(rules,JSON.stringify({schema_version:1,killed_concepts:rows}));
+  registry([{id:'winter',scope:'second',banned_ids:['card']},{id:'retired',scope:'global',banned_patterns:['secret winter'] }]);
+  const controlled=await desk(t,f.adapter,{prepare:dir=>{
+    fs.mkdirSync(join(dir,'local'));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({killedConcepts:rules}));
+  }});
+  fs.writeFileSync(join(f.dir,'finished','take-one.package.json'),JSON.stringify({metadata:{concept:'secret winter'}}));
+  const box=await controlled.get('inbox');
+  assert.deepEqual(box.items.map(i=>i.id),['second.still']);
+  assert.equal(box.owner,0);
+  const archive=await controlled.get('inbox?archived=1');
+  assert.equal(archive.items.filter(i=>i.conceptBlock==='KILLED_CONCEPT_RESURFACED' && i.archived && !i.stream).length,2);
+  assert.equal((await controlled.get('edit/projects')).projects.length,0);
+  for(const action of ['decide','approve-only']) await controlled.send('inbox/second.card/'+action,
+    {action:'approve',hash:card.hash,packageHash:card.package.signature},0,'POST',404);
+  for(const state of ['ready','approved']) await controlled.send('item-state',
+    {itemId:video.id,sha256:video.hash,state,reason:'Review'},0,'POST',409);
+  assert.equal((await fetch(controlled.url+video.stream)).status,404);
+  assert.equal((await controlled.get('repurpose/second.card')).eligible,false);
+  registry([{id:'other',scope:'garden',banned_ids:['card']}]);
+  assert.equal((await controlled.get('inbox')).owner,1);
+  fs.writeFileSync(rules,'{');
+  const broken=await controlled.get('inbox');
+  assert.equal(broken.concepts.source,'unavailable');
+  assert.equal(broken.items.length,0);
+  assert.notEqual(broken.cutVersion,box.cutVersion);
+});
+
+test('exact-package proof and optional channel health reach the desk without granting approval', async t=>{
+  const f=fixture(t);
+  const ledger=join(f.dir,'ledger.json');
+  fs.writeFileSync(ledger,JSON.stringify({attempts:[{passed:true},{status:'crash'},{},{passed:false}]}));
+  const c=await desk(t,f.adapter,{prepare:dir=>{
+    fs.mkdirSync(join(dir,'local'));
+    fs.writeFileSync(join(dir,'local','config.json'),JSON.stringify({yieldLedgers:[{id:'second',path:ledger}]}));
+  }});
+  const info=await c.get('channel-health');
+  assert.equal(info.channels.find(v=>v.id==='second').yieldHealth.status,'FACTORY_OVERHAUL_REQUIRED');
+  assert.equal(info.channels.find(v=>v.id==='first').yieldHealth,undefined);
+  assert.ok(info.diagnostics.missingProof.some(i=>i.id==='second.card'));
+  const card=(await c.get('inbox')).items.find(i=>i.id==='second.card');
+  assert.equal(card.owner,true);
+  const save=sha256=>fs.writeFileSync(join(f.dir,'finished','card.package.json'),JSON.stringify({
+    sha256,readyForOwner:true,blindCouncilVerdict:'pass',viral_edge_vs_rival:'Stay for the full crossing',
+    anti_clone_genome_id:'sail-01',competitor_recipe:{source:'A day at sea',verified:true,result:'40000 plays',
+      checked_at:'2025-01-03',borrowed_mechanics:'Start underwater',upgrades:'End on the bridge'}}));
+  save(card.hash);
+  const box=await c.get('inbox');
+  assert.equal(box.items.find(i=>i.id===card.id).creativeProof.anti_clone_genome_id,'sail-01');
+  assert.ok(!box.diagnostics.missingProof.some(i=>i.id===card.id));
+  assert.equal(box.owner,1);
+  save('a'.repeat(64));
+  const stale=(await c.get('inbox')).items.find(i=>i.id===card.id);
+  assert.equal(stale.creativeProof,undefined);
+  assert.equal(stale.owner,false);
 });

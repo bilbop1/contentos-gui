@@ -18,7 +18,7 @@ const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 const TEXT = new Set(['.txt', '.md']);
 const MAX_BYTES = 256 * 1024;
 const SECRET_NAME = /(^|[._-])(env|secret|secrets|token|tokens|password|passwords|credential|credentials)([._-]|$)|\.(key|pem|pfx)$/i;
-const SECRET_TEXT =
+export const SECRET_TEXT =
   /-----BEGIN [\w ]*PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr][_]|github[_]pat[_]|sk[-]|xox[baprs]-|AI[Z]a)[\w-]{16,}|\beyJ[\w-]{10,}\.[\w-]{10,}\.|\b(?:api[ _-]?key|access[ _-]?token|password|passwd|client[ _-]?secret)\b\s*[:=]\s*\S{4,}/i;
 
 const URL_RE = /https?:\/\/[^\s<>"'`)\]]+/gi;
